@@ -1,0 +1,10 @@
+package-as: TaxiCab
+enable-nolib-creation: no
+ignore:
+  - tests
+  - tools
+  - .git
+  - .cursor
+  - .github
+  - "*.md"
+  - .pkgmeta

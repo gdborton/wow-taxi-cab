@@ -1,0 +1,18 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.cursor/
+.vscode/
+*.swp
+*~
+
+# Python (local asset scripts)
+__pycache__/
+*.pyc
+.venv/
+
+# Local packaging / release artifacts
+*.zip
+*.nupkg
+.release/

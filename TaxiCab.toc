@@ -1,0 +1,22 @@
+## Interface: 16001
+## Title: Taxi Cab
+## Notes: Trade-chat summons, portals, and clickers — shared over a private addon channel.
+## Author: local
+## Version: 0.0.1
+## IconTexture: Interface\AddOns\TaxiCab\Media\pin
+## X-Category: Trade
+## SavedVariables: TaxiDB
+## SavedVariablesPerCharacter: TaxiCharDB
+
+Constants.lua
+Util.lua
+Aliases.lua
+Destinations.lua
+Registry.lua
+ChatWatch.lua
+SelfService.lua
+Prospects.lua
+Comms.lua
+UI.lua
+MinimapButton.lua
+Core.lua
