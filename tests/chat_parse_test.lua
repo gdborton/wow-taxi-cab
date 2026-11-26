@@ -623,6 +623,27 @@ do
   eq("who-arrived removed", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Triti Manascar"), nil)
 end
 
+-- Parent-zone arrival: Barrens clears a Crossroads Dest request.
+do
+  Taxi.Registry.Upsert({
+    name = "Zone Hopper",
+    role = Taxi.ROLES.BUYER,
+    source = Taxi.SOURCES.ADDON,
+    hasAddon = true,
+    self = true,
+    dest = "The Crossroads",
+    from = "Orgrimmar",
+    price = 5000,
+    lastSeen = Taxi.Util.Now(),
+  })
+  local arrived = Taxi.Registry.ApplyWhoSighting({
+    name = "Zone Hopper",
+    zone = "The Barrens",
+  })
+  eq("barrens clears xr request", arrived, "arrived")
+  eq("barrens clears xr removed", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Zone Hopper"), nil)
+end
+
 -- "WTS Ogr Portal 50s" — place before portal word
 do
   local LINE = "WTS Ogr Portal 50s"
@@ -692,6 +713,79 @@ do
   local entry = Taxi.ChatWatch.Parse(LINE, "Full Trap", "Trade - City")
   eq("full-trap no entry", entry, nil)
   eq("full-trap not buyer", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Full Trap"), nil)
+end
+
+-- "WTB PORT / SUM TO TB FROM ORG" is a buyer (not a summon/portal seller).
+do
+  local LINE = "WTB PORT / SUM TO TB FROM ORG"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Hemorrhoid Man", "Trade - City")
+  eq("hemorrhoid creates", entry ~= nil, true)
+  eq("hemorrhoid buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("hemorrhoid not lock", entry and entry.role ~= Taxi.ROLES.WARLOCK, true)
+  eq("hemorrhoid not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("hemorrhoid dest tb", entry and entry.dest, "tb")
+  eq("hemorrhoid from org", entry and entry.from, "org")
+  eq("hemorrhoid To TB", Taxi.Destinations.FormatLabel(entry and entry.dest), "Thunder Bluff")
+  eq("hemorrhoid From Org", Taxi.Destinations.FormatLabel(entry and entry.from), "Orgrimmar")
+  eq("hemorrhoid raw", entry and entry.raw, LINE)
+  eq("hemorrhoid on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Hemorrhoid Man") ~= nil, true)
+  eq("hemorrhoid not on summons", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Hemorrhoid Man"), nil)
+end
+
+-- "WTB PORT UC>TB" → buyer From Undercity / To Thunder Bluff (bare > arrow).
+do
+  local LINE = "WTB PORT UC>TB"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Thrift Frost", "Trade - City")
+  eq("thrift creates", entry ~= nil, true)
+  eq("thrift buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("thrift dest tb", entry and entry.dest, "tb")
+  eq("thrift from uc", entry and entry.from, "uc")
+  eq("thrift To TB", Taxi.Destinations.FormatLabel(entry and entry.dest), "Thunder Bluff")
+  eq("thrift From UC", Taxi.Destinations.FormatLabel(entry and entry.from), "Undercity")
+  eq("thrift raw", entry and entry.raw, LINE)
+end
+
+-- "Portal to UC / TB …" → mage seller offering both Undercity and Thunder Bluff.
+do
+  local LINE = "Mage LFW Portal to UC / TB and Lvl 55 water tip appreciated"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Hijo Mage", "Yell")
+  eq("hijo creates", entry ~= nil, true)
+  eq("hijo mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("hijo portals n", entry and entry.portals and #entry.portals, 2)
+  eq("hijo has UC", entry and entry.portals and entry.portals[1], "Undercity")
+  eq("hijo has TB", entry and entry.portals and entry.portals[2], "Thunder Bluff")
+  eq(
+    "hijo FormatPortals",
+    Taxi.Destinations.FormatPortals(entry and entry.portals),
+    "Undercity / Thunder Bluff"
+  )
+  eq("hijo tips", entry and entry.tips, true)
+  eq("hijo raw", entry and entry.raw, LINE)
+end
+
+-- Horde trio portals + bare "TIPs" → mage seller, All capitals label.
+do
+  local LINE = "PORTS TB/UC/ORG pst [inv] TIPs :)"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Oby One", "Trade - City")
+  eq("oby creates", entry ~= nil, true)
+  eq("oby mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("oby not buyer", entry and entry.role ~= Taxi.ROLES.BUYER, true)
+  eq("oby tips", entry and entry.tips, true)
+  eq("oby price 0", entry and entry.price, 0)
+  eq("oby three portals", entry and #entry.portals, 3)
+  eq("oby has Org", hasPortal(entry, "Orgrimmar"), true)
+  eq("oby has UC", hasPortal(entry, "Undercity"), true)
+  eq("oby has TB", hasPortal(entry, "Thunder Bluff"), true)
+  eq(
+    "oby FormatPortals All capitals",
+    Taxi.Destinations.FormatPortals(entry and entry.portals),
+    "All capitals"
+  )
+  eq("oby raw", entry and entry.raw, LINE)
+  local dump = Taxi.Util.FormatParseDump(entry)
+  eq("oby dump has raw", dump:find(LINE, 1, true) ~= nil, true)
+  eq("oby dump has channel", dump:find("Trade - City", 1, true) ~= nil, true)
+  eq("oby dump has class", dump:find("class:", 1, true) ~= nil, true)
 end
 
 if failed > 0 then

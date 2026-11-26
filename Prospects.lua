@@ -198,10 +198,18 @@ local function whoCount()
 end
 
 -- Exact who tags: c-"Class" N-M z-"Zone"
+-- Class filter matters: a classless who fills the ~50-row cap with random players.
 function Prospects.BuildWhoFilter(class, destination, minLevel)
   minLevel = minLevel or 1
   local maxLevel = Taxi.WHO_MAX_LEVEL or 60
   destination = tostring(destination or ""):match("^%s*(.-)%s*$") or ""
+  class = tostring(class or ""):match("^%s*(.-)%s*$") or ""
+  if class == "" then
+    if destination == "" then
+      return string.format("%d-%d", minLevel, maxLevel)
+    end
+    return string.format('%d-%d z-"%s"', minLevel, maxLevel, destination)
+  end
   if destination == "" then
     return string.format('c-"%s" %d-%d', class, minLevel, maxLevel)
   end
@@ -211,29 +219,36 @@ end
 function Prospects.QueriesFor(place)
   local queries = {}
   if not place or not place.name or place.name == "" then return queries end
-  -- City/town: z-"City" and z-"Parent Zone" when they differ. Capitals/zones: one target.
+
+  -- Capital → capital: look for mages where we stand (they portal us to the target).
+  -- Otherwise: warlocks at the destination (parent zone when it helps coverage).
+  local hereCapital = Taxi.Destinations.CapitalName(Taxi.Util.ZoneText())
+  local destCapital = Taxi.Destinations.CapitalName(place)
+  if hereCapital and destCapital then
+    local portalLevel = Taxi.Destinations.PortalLevel(place)
+    queries[1] = {
+      class = "Mage",
+      zone = hereCapital,
+      minLevel = portalLevel,
+      role = Taxi.ROLES.MAGE,
+      label = "portal",
+      placeName = place.name,
+      portals = { place.name },
+    }
+    return queries
+  end
+
   local zones = Taxi.Destinations.WhoZones(place)
   if #zones == 0 then zones = { place.name } end
-  for _, zone in ipairs(zones) do
-    queries[#queries + 1] = {
-      class = "Warlock",
-      zone = zone,
-      minLevel = Taxi.WARLOCK_SUMMON_LEVEL or 20,
-      role = Taxi.ROLES.WARLOCK,
-      label = "summon",
-    }
-  end
-  if Taxi.Destinations.IsCapital(place) then
-    for _, zone in ipairs(zones) do
-      queries[#queries + 1] = {
-        class = "Mage",
-        zone = zone,
-        minLevel = Taxi.MAGE_PORTAL_LEVEL or 40,
-        role = Taxi.ROLES.MAGE,
-        label = "portal",
-      }
-    end
-  end
+  local zone = zones[#zones]
+  queries[1] = {
+    class = "Warlock",
+    zone = zone,
+    minLevel = Taxi.WARLOCK_SUMMON_LEVEL or 20,
+    role = Taxi.ROLES.WARLOCK,
+    label = "summon",
+    placeName = place.name,
+  }
   return queries
 end
 
@@ -273,11 +288,16 @@ local function readWhoResults(query, placeName)
   local me = Taxi.Util.PlayerName()
   local seen = {}
   local queryClass = Taxi.Util.ClassFile(query.class or query.role)
-  local destName = placeName or query.zone
+  local destName = placeName or query.placeName or query.zone
   for i = 1, n do
     local rawName, level, area, whoClass = readWhoEntry(i)
     local name = Taxi.Util.NormalizeName(rawName)
     level = level or 0
+    local classFile = Taxi.Util.ClassFile(whoClass) or queryClass
+    -- Trust the who filter, but drop obvious mismatches if class is readable.
+    if queryClass and classFile and classFile ~= queryClass then
+      name = nil
+    end
     if name and not seen[name:lower()]
         and (not me or name:lower() ~= me:lower())
         and level >= (query.minLevel or 0) then
@@ -290,7 +310,7 @@ local function readWhoResults(query, placeName)
       out[#out + 1] = {
         name = name,
         role = query.role,
-        class = Taxi.Util.ClassFile(whoClass) or queryClass,
+        class = classFile,
         source = Taxi.SOURCES.PROSPECT,
         hasAddon = false,
         level = level,
@@ -299,6 +319,7 @@ local function readWhoResults(query, placeName)
         zone = where,
         from = where,
         dest = destName,
+        portals = query.portals,
         channel = "who",
         raw = string.format(
           "Potential %s (lvl %d) in %s",
@@ -363,6 +384,20 @@ local function publishCollected(p, stillScanning)
   notifyUI(p.placeName)
 end
 
+local function ensureWorldResumeHook()
+  if Prospects._worldHooked then return end
+  if not WorldFrame or not WorldFrame.HookScript then return end
+  Prospects._worldHooked = true
+  -- Capitals need a second classed /who (mage). Any world click counts as hardware.
+  WorldFrame:HookScript("OnMouseDown", function()
+    local p = Prospects.pending
+    if not p or not p.awaitingHardware then return end
+    if now() < (p.hwReadyAt or 0) then return end
+    p.awaitingHardware = false
+    Prospects.SendCurrent()
+  end)
+end
+
 local function advancePending(p)
   p.index = p.index + 1
   p.waiting = false
@@ -373,7 +408,8 @@ local function advancePending(p)
   end
   -- Show hits from this query immediately (do not wait for Refresh / full scan).
   publishCollected(p, true)
-  -- Further SendWho calls need a real click/key (#hwevent); Refresh or Enter resumes.
+  -- Further SendWho calls need a real click/key (#hwevent).
+  ensureWorldResumeHook()
   p.awaitingHardware = true
   p.hwReadyAt = now()
 end
@@ -753,11 +789,17 @@ function Prospects.StartForPlace(place)
   end
 
   if p then
+    local abandoned = p.placeName
     Prospects.pending = nil
     Prospects.busy = false
     Prospects.queue = {}
     restoreWhoUI()
     setWhoToUi(false)
+    -- Do not leave the previous Dest target stuck on "scanning…".
+    if abandoned and abandoned ~= place.name and Prospects.cache[abandoned] then
+      Prospects.cache[abandoned].scanning = false
+      notifyUI(abandoned)
+    end
   end
 
   local cached = Prospects.cache[place.name]

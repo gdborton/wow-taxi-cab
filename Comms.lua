@@ -104,6 +104,7 @@ function Comms.EntryHash(entry)
     tostring(tonumber(entry.shards) or 0),
     portals,
     tostring(entry.source or ""),
+    entry.summonAssist and "1" or "0",
   }, "|")
   local hash = 2166136261
   for i = 1, #raw do
@@ -272,6 +273,10 @@ end
 function Comms.EncodePut(entry)
   if not entry or not entry.name or not entry.role then return end
   local hash = entry.hash or Comms.EntryHash(entry)
+  local summonAssist = entry.summonAssist
+  if summonAssist == nil and entry.role == Taxi.ROLES.CLICKER then
+    summonAssist = entry.ready and true or false
+  end
   return encode("PUT", {
     entry.role,
     entry.name,
@@ -288,6 +293,8 @@ function Comms.EncodePut(entry)
     portalsWire(entry.portals),
     tonumber(entry.qty) or 1,
     Taxi.VERSION or "", -- field 15: peer semver for update hints
+    -- field 16: clicker soft-summon (party of 3 + warlock without addon)
+    summonAssist and "1" or "0",
   })
 end
 
@@ -417,6 +424,14 @@ function Comms.CityCanServe(entry)
       if loc and Taxi.Destinations.SamePlace(loc, dest) then return true end
     end
   end
+  -- Soft summon: ready clicker assisting a lock without Taxi
+  for _, clicker in ipairs(Taxi.Registry.List(Taxi.ROLES.CLICKER)) do
+    if (clicker.hasAddon or clicker.source == Taxi.SOURCES.ADDON)
+        and (clicker.summonAssist or clicker.ready) then
+      local loc = entryZoneToken(clicker)
+      if loc and Taxi.Destinations.SamePlace(loc, dest) then return true end
+    end
+  end
   return false
 end
 
@@ -425,6 +440,13 @@ function Comms.HasZoneWarlock(fromZone)
   for _, lock in ipairs(Taxi.Registry.List(Taxi.ROLES.WARLOCK)) do
     if lock.hasAddon or lock.source == Taxi.SOURCES.ADDON then
       local loc = entryZoneToken(lock)
+      if loc and Taxi.Destinations.SameZone(fromZone, loc) then return true end
+    end
+  end
+  for _, clicker in ipairs(Taxi.Registry.List(Taxi.ROLES.CLICKER)) do
+    if (clicker.hasAddon or clicker.source == Taxi.SOURCES.ADDON)
+        and (clicker.summonAssist or clicker.ready) then
+      local loc = entryZoneToken(clicker)
       if loc and Taxi.Destinations.SameZone(fromZone, loc) then return true end
     end
   end
@@ -458,12 +480,20 @@ function Comms.ShouldRelayTrade(entry)
   return false
 end
 
+local function clickerShouldAdvertise(r, grouped)
+  if not r or r.role ~= Taxi.ROLES.CLICKER then return true end
+  -- Solo clickers stay on the clicker market. Grouped clickers only stay
+  -- visible when soft-ready as a summon assist (lock without Taxi in party).
+  if not grouped then return true end
+  return (r.summonAssist or r.ready) and true or false
+end
+
 local function putSelfRoles(delay)
   local snap = Taxi.Self.PublishLocal()
   if not snap or not snap.name then return end
   local grouped = isGrouped()
   for _, r in ipairs(snap.roles) do
-    if r.role == Taxi.ROLES.CLICKER and grouped then
+    if r.role == Taxi.ROLES.CLICKER and not clickerShouldAdvertise(r, grouped) then
       if Comms.advertised[r.role] then
         Comms.EnqueueDel(r.role, snap.name, delay or 0)
         Comms.advertised[r.role] = nil
@@ -480,12 +510,12 @@ local function putSelfRoles(delay)
   for role, _ in pairs(Comms.advertised) do
     local still = false
     for _, r in ipairs(snap.roles) do
-      if r.role == role and not (role == Taxi.ROLES.CLICKER and grouped) then
+      if r.role == role and clickerShouldAdvertise(r, grouped) then
         still = true
         break
       end
     end
-    if not still and role ~= Taxi.ROLES.CLICKER then
+    if not still then
       Comms.EnqueueDel(role, snap.name, delay or 0)
       Comms.advertised[role] = nil
     end
@@ -613,14 +643,19 @@ function Comms.Notify(reason, arg)
     Taxi.Self.PublishLocal()
     local grouped = isGrouped()
     local was = Comms.lastClickerGrouped
+    local assistNow = Taxi.Util.ClickerSummonAssistReady and Taxi.Util.ClickerSummonAssistReady()
+    local assistWas = Comms.lastClickerAssist
     Comms.lastClickerGrouped = grouped
+    Comms.lastClickerAssist = assistNow
     local me = Taxi.Util.PlayerName()
     local db = Taxi.Self.DB()
     if db and db.offerClicker and me then
-      if grouped and not was then
+      -- Grouped without summon-assist → leave the clicker market.
+      -- Summon-assist ready (or ungrouped) → stay/advertise via putSelfRoles.
+      if grouped and not assistNow and (not was or assistWas) then
         Comms.EnqueueDel(Taxi.ROLES.CLICKER, me, 0)
         Comms.advertised[Taxi.ROLES.CLICKER] = nil
-      elseif not grouped and was then
+      elseif (not grouped and was) or (assistNow and not assistWas) then
         local entry = Taxi.Registry.Get(Taxi.ROLES.CLICKER, me)
         if entry then
           Comms.EnqueuePut(entry, PRIO.PUT_SELF, 0)
@@ -658,7 +693,8 @@ function Comms.Notify(reason, arg)
           local full = Taxi.Util.NormalizeName(type(n) == "string" and n or "")
           if not full then return end
           if Taxi.Registry.Get(Taxi.ROLES.WARLOCK, full)
-              or Taxi.Registry.Get(Taxi.ROLES.MAGE, full) then
+              or Taxi.Registry.Get(Taxi.ROLES.MAGE, full)
+              or Taxi.Registry.Get(Taxi.ROLES.CLICKER, full) then
             hasSeller = true
           end
         end
@@ -674,9 +710,10 @@ function Comms.Notify(reason, arg)
         end
       end
     end
-    -- Seller party threshold
+    -- Seller party threshold / clicker summon-assist flips
     local readyNow = partyReadyFlag()
-    if Comms.lastPartyReady ~= nil and readyNow ~= Comms.lastPartyReady then
+    if (Comms.lastPartyReady ~= nil and readyNow ~= Comms.lastPartyReady)
+        or (assistWas ~= nil and assistNow ~= assistWas) then
       putSelfRoles(0.3)
     end
     Comms.lastPartyReady = readyNow
@@ -738,6 +775,11 @@ local function applyPut(sender, fields)
   if Taxi.Util.NotePeerVersion then
     Taxi.Util.NotePeerVersion(fields[15])
   end
+  -- Optional field 16: clicker summon-assist (falls back to ready for clickers).
+  local summonAssist = fields[16] == "1"
+  if role == Taxi.ROLES.CLICKER and fields[16] == nil then
+    summonAssist = ready
+  end
 
   if hash ~= "" then
     Comms.seenHashAt[hash] = now()
@@ -767,6 +809,7 @@ local function applyPut(sender, fields)
     party = party,
     shards = shards,
     ready = ready,
+    summonAssist = role == Taxi.ROLES.CLICKER and summonAssist or nil,
     portals = portals,
     qty = role == Taxi.ROLES.BUYER and qty or nil,
     hash = hash,

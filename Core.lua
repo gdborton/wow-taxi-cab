@@ -125,7 +125,10 @@ frame:SetScript("OnEvent", function(_, event, ...)
     Taxi.Self.PublishLocal()
     Taxi.Comms.EnsureChannel()
     Taxi.Comms.Notify("zone")
-    Taxi.UI.Refresh()
+    -- Dest buyer request clears when we enter the target's parent zone.
+    if Taxi.UI and Taxi.UI.Refresh then
+      Taxi.UI.Refresh()
+    end
     return
   end
 end)

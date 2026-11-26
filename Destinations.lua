@@ -151,8 +151,26 @@ function Destinations.All()
 end
 
 function Destinations.IsCapital(place)
+  local name = Destinations.CapitalName(place)
+  return name ~= nil
+end
+
+--- Canonical capital name, or nil if not one of the six portal cities.
+function Destinations.CapitalName(place)
   local name = type(place) == "table" and place.name or place
-  return name and Taxi.CAPITALS[name] == true
+  if type(name) ~= "string" or name == "" then return nil end
+  if Taxi.CAPITALS[name] then return name end
+  local resolved = lookupPlace(name) or Destinations.Resolve(name)
+  if resolved and Taxi.CAPITALS[resolved.name] then return resolved.name end
+  return nil
+end
+
+--- Min character level for a mage portal *to* this capital.
+function Destinations.PortalLevel(place)
+  local name = Destinations.CapitalName(place)
+  local levels = Taxi.MAGE_PORTAL_LEVELS or {}
+  if name and levels[name] then return levels[name] end
+  return Taxi.MAGE_PORTAL_LEVEL or 40
 end
 
 --- Ordered list of vanilla mage portal capitals.
@@ -170,12 +188,31 @@ function Destinations.AllCapitals()
   return out
 end
 
+local function portalsCover(portals, list)
+  if type(portals) ~= "table" or type(list) ~= "table" or #list == 0 then
+    return false
+  end
+  local have = {}
+  for _, name in ipairs(portals) do
+    have[name] = true
+  end
+  for _, name in ipairs(list) do
+    if not have[name] then return false end
+  end
+  return true
+end
+
 --- Display label for a mage's portal city set (column + tooltip).
---- Full capital set → "All capitals"; otherwise slash-joined city names.
+--- Full faction set (Horde or Alliance) or all six → "All capitals".
 function Destinations.FormatPortals(portals)
   if type(portals) ~= "table" or #portals == 0 then return nil end
-  local all = Destinations.AllCapitals()
-  if #portals == #all then return "All capitals" end
+  if portalsCover(portals, Destinations.AllCapitals()) then
+    return "All capitals"
+  end
+  if portalsCover(portals, Taxi.HORDE_CAPITALS)
+      or portalsCover(portals, Taxi.ALLIANCE_CAPITALS) then
+    return "All capitals"
+  end
   return table.concat(portals, " / ")
 end
 
@@ -258,6 +295,32 @@ function Destinations.SameZone(a, b)
   local zb = Destinations.WhoZone(pb) or (type(b) == "string" and b) or (pb and pb.name)
   if not za or not zb then return false end
   return Destinations.SamePlace(za, zb)
+end
+
+--- Dest-tab geo score for one entry (lower = better).
+--- Warlocks/clickers: proximity to the searched destination (summon there).
+--- Mages: proximity to the player (portal from here) — not the Dest search.
+--- 0 exact, 1 same-zone settlement, 2 other, 3 dungeon.
+function Destinations.DestLocationScore(entry, place, playerZone)
+  if not entry then return 2 end
+  local loc = Taxi.Util.EntryLocation(entry) or entry.zone or entry.from
+  if type(loc) ~= "string" or loc == "" then return 2 end
+
+  local function scoreAgainst(anchor)
+    if not anchor or anchor == "" then return 2 end
+    if Destinations.SamePlace(anchor, loc) then return 0 end
+    if Destinations.IsDungeon(loc) then return 3 end
+    if Destinations.SameZone(anchor, loc) and Destinations.IsSettlement(loc) then
+      return 1
+    end
+    return 2
+  end
+
+  if entry.role == Taxi.ROLES.MAGE then
+    return scoreAgainst(playerZone or Taxi.Util.ZoneText())
+  end
+  if not place or not place.name then return 2 end
+  return scoreAgainst(place.name)
 end
 
 --- True when two tokens/names refer to the same place (aliases ok).
@@ -495,7 +558,9 @@ function Destinations.EntryMatches(entry, place)
     return false
   end
   -- Fast path: resolve dest / from / zone against the place (no raw haystack).
-  for _, field in ipairs({ entry.dest, entry.from, entry.zone }) do
+  -- Key loop (not array ipairs): nil dest must not skip from/zone (clicker soft-summons).
+  for _, key in ipairs({ "dest", "from", "zone" }) do
+    local field = entry[key]
     if type(field) == "string" and field ~= "" then
       if Destinations.SamePlace(field, want) then return true end
       if field:find("/", 1, true) then

@@ -99,7 +99,11 @@ do
   trueish("put carries version", body:find(Taxi.VERSION, 1, true) ~= nil)
   Taxi.newestPeerVersion = nil
   -- Peer on a newer build; PUT should flag update available.
-  local newer = body:gsub(Taxi.VERSION .. "$", "9.8.7")
+  -- Version is field 15; field 16 (summonAssist) may trail it.
+  local newer = body:gsub("~" .. Taxi.VERSION:gsub("(%W)", "%%%1") .. "~", "~9.8.7~")
+  if newer == body then
+    newer = body:gsub("~" .. Taxi.VERSION:gsub("(%W)", "%%%1") .. "$", "~9.8.7")
+  end
   Taxi.Comms.Receive(Taxi.PREFIX, newer, "CHANNEL", "Peer One")
   local got = Taxi.Registry.Get(Taxi.ROLES.BUYER, "Buyer Bob")
   eq("put creates buyer", got ~= nil, true)
@@ -321,18 +325,24 @@ do
   trueish("arrived schedules del", hasDel)
 end
 
--- Clicker: Notify roster when grouped DELs clicker
+-- Clicker: Notify roster when grouped without summon-assist DELs clicker
 do
   sent = {}
   Taxi.Comms.queue = {}
   Taxi.Comms.tokens = 10
   Taxi.Comms.advertised = { [Taxi.ROLES.CLICKER] = true }
   Taxi.Comms.lastClickerGrouped = false
+  Taxi.Comms.lastClickerAssist = false
   Taxi.Util.PlayerName = function() return "Test Player" end
+  local prevAssist = Taxi.Util.ClickerSummonAssistReady
+  Taxi.Util.ClickerSummonAssistReady = function() return false end
   Taxi.Self.DB = function() return { offerClicker = true } end
+  Taxi.Self.PublishLocal = function()
+    return { name = "Test Player", roles = { { role = Taxi.ROLES.CLICKER, ready = false } } }
+  end
   IsInGroup = function() return true end
   IsInRaid = function() return false end
-  GetNumGroupMembers = function() return 0 end
+  GetNumGroupMembers = function() return 3 end
   Taxi.Comms.Notify("roster")
   local delClicker = false
   for _, s in ipairs(sent) do
@@ -343,6 +353,100 @@ do
   end
   trueish("grouped clicker del", delClicker)
   IsInGroup = function() return false end
+  Taxi.Util.ClickerSummonAssistReady = prevAssist
+end
+
+-- Clicker summon-assist: party of 3 + warlock without addon
+do
+  local units = {
+    party1 = { name = "Naked Lock", class = "WARLOCK", exists = true, same = true },
+    party2 = { name = "Click Friend", class = "WARRIOR", exists = true, same = true },
+  }
+  UnitExists = function(unit) return units[unit] and units[unit].exists end
+  UnitName = function(unit) return units[unit] and units[unit].name end
+  UnitClass = function(unit)
+    local u = units[unit]
+    if not u then return nil end
+    return u.class, u.class
+  end
+  UnitIsUnit = function() return false end
+  Taxi.Util.SameMap = function(unit) return units[unit] and units[unit].same end
+  GetNumGroupMembers = function() return 1 end -- use party-member fallback
+  GetNumPartyMembers = function() return 2 end
+  IsInRaid = function() return false end
+  IsInGroup = function() return true end
+  Taxi.Registry.offers = {}
+  Taxi.Comms.peers = {}
+  eq("party count 3", Taxi.Util.PartySameZoneCount(), 3)
+  eq("lock without addon", Taxi.Util.PartyHasWarlockWithoutAddon(), true)
+  eq("clicker assist ready", Taxi.Util.ClickerSummonAssistReady(), true)
+
+  -- Lock running Taxi → no longer assist-ready
+  Taxi.Registry.Upsert({
+    name = "Naked Lock",
+    role = Taxi.ROLES.WARLOCK,
+    source = Taxi.SOURCES.ADDON,
+    hasAddon = true,
+    lastSeen = fakeNow,
+  })
+  eq("lock with addon blocks assist", Taxi.Util.PartyHasWarlockWithoutAddon(), false)
+  eq("clicker assist off", Taxi.Util.ClickerSummonAssistReady(), false)
+  Taxi.Registry.offers = {}
+end
+
+-- PUT carries summonAssist for soft-ready clickers; Dest/Summons list them
+do
+  Taxi.Registry.offers = {}
+  local entry = {
+    name = "Portal Click",
+    role = Taxi.ROLES.CLICKER,
+    price = 1000,
+    from = "Orgrimmar",
+    zone = "Orgrimmar",
+    class = "WARRIOR",
+    source = Taxi.SOURCES.ADDON,
+    hasAddon = true,
+    party = 3,
+    shards = 0,
+    ready = true,
+    summonAssist = true,
+    lastSeen = fakeNow,
+  }
+  local body = Taxi.Comms.EncodePut(entry)
+  trueish("assist put encodes", body ~= nil)
+  -- Field 16 is last after version: ...~0.0.1~1
+  trueish("assist put trailing 1", body:match("~" .. Taxi.VERSION:gsub("(%W)", "%%%1") .. "~1$") ~= nil)
+
+  Taxi.Comms.Receive(Taxi.PREFIX, body, "CHANNEL", "Portal Click")
+  local got = Taxi.Registry.Get(Taxi.ROLES.CLICKER, "Portal Click")
+  eq("assist put ready", got and got.ready, true)
+  eq("assist put flag", got and got.summonAssist, true)
+  eq("assist put party", got and got.party, 3)
+
+  local org = Taxi.Destinations.FindByName("Orgrimmar")
+  local destList = Taxi.Registry.ListForDestination(org)
+  local found = false
+  for _, e in ipairs(destList) do
+    if e.name == "Portal Click" then found = true end
+  end
+  trueish("assist on dest", found)
+
+  local summons = Taxi.Registry.ListSummons()
+  found = false
+  for _, e in ipairs(summons) do
+    if e.name == "Portal Click" then found = true end
+  end
+  trueish("assist on summons", found)
+
+  -- CityCanServe treats assist clicker at dest as capable
+  eq(
+    "assist city can serve",
+    Taxi.Comms.CityCanServe({
+      role = Taxi.ROLES.BUYER,
+      dest = "Orgrimmar",
+    }),
+    true
+  )
 end
 
 -- Logout encodes DELs

@@ -200,10 +200,15 @@ function Util.ParseMoney(text)
 end
 
 --- Copper amount with Blizzard gold/silver/copper coin icons (for FontStrings / tooltips).
-function Util.FormatMoney(copper, fontHeight)
+--- Pass noCopper=true to round to the nearest silver (gold/hr rates).
+function Util.FormatMoney(copper, fontHeight, noCopper)
   if type(copper) ~= "number" or copper < 0 then return "?" end
   if copper == 0 then return "free" end
   fontHeight = fontHeight or 12
+  if noCopper then
+    copper = math.floor(copper / 100 + 0.5) * 100
+    if copper <= 0 then return "free" end
+  end
   if C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString then
     local s = Util.SafeCall(C_CurrencyInfo.GetCoinTextureString, copper, fontHeight)
     if type(s) == "string" and s ~= "" then return s end
@@ -214,7 +219,7 @@ function Util.FormatMoney(copper, fontHeight)
   end
   local g = math.floor(copper / 10000)
   local s = math.floor((copper % 10000) / 100)
-  local c = copper % 100
+  local c = noCopper and 0 or (copper % 100)
   local parts = {}
   local function coin(amount, kind)
     return string.format(
@@ -225,6 +230,7 @@ function Util.FormatMoney(copper, fontHeight)
   if g > 0 then parts[#parts + 1] = coin(g, "Gold") end
   if s > 0 then parts[#parts + 1] = coin(s, "Silver") end
   if c > 0 then parts[#parts + 1] = coin(c, "Copper") end
+  if #parts == 0 then return "free" end
   return table.concat(parts, " ")
 end
 
@@ -259,7 +265,8 @@ function Util.EntryLocation(entry)
     local zone = label(entry.zone)
     if zone then return zone end
   end
-  if entry.role == Taxi.ROLES.WARLOCK then
+  if entry.role == Taxi.ROLES.WARLOCK
+      or (entry.role == Taxi.ROLES.CLICKER and (entry.summonAssist or entry.ready)) then
     local dest = label(entry.dest)
     if dest then return dest end
   end
@@ -307,30 +314,74 @@ function Util.NotePeerVersion(v)
   end
 end
 
-function Util.PartySameZoneCount()
-  local count = 1
+local function foreachPartyUnit(fn)
   local n = Util.SafeCall(GetNumGroupMembers) or 0
   if n <= 1 then
-    -- Classic party API fallback
     local party = Util.SafeCall(GetNumPartyMembers) or 0
     for i = 1, party do
-      local unit = "party" .. i
-      if Util.SafeCall(UnitExists, unit) and Util.SameMap(unit) then
-        count = count + 1
-      end
+      fn("party" .. i)
     end
-    return count
+    return
   end
   local prefix = Util.SafeCall(IsInRaid) and "raid" or "party"
   for i = 1, n do
     local unit = prefix .. i
-    if not Util.SafeCall(UnitIsUnit, unit, "player")
-        and Util.SafeCall(UnitExists, unit)
-        and Util.SameMap(unit) then
-      count = count + 1
+    if not Util.SafeCall(UnitIsUnit, unit, "player") then
+      fn(unit)
     end
   end
+end
+
+function Util.PartySameZoneCount()
+  local count = 1
+  foreachPartyUnit(function(unit)
+    if Util.SafeCall(UnitExists, unit) and Util.SameMap(unit) then
+      count = count + 1
+    end
+  end)
   return count
+end
+
+--- True if we have seen this player on Taxi (PUT/HELLO peer or addon registry row).
+function Util.PlayerHasAddon(name)
+  name = Util.NormalizeName(name)
+  if not name then return false end
+  local me = Util.PlayerName()
+  if me and name:lower() == me:lower() then return true end
+  if Taxi.Registry and Taxi.Registry.Get then
+    for _, role in pairs(Taxi.ROLES or {}) do
+      local entry = Taxi.Registry.Get(role, name)
+      if entry and (entry.hasAddon or entry.source == Taxi.SOURCES.ADDON) then
+        return true
+      end
+    end
+  end
+  local peers = Taxi.Comms and Taxi.Comms.peers
+  if peers and peers[name:lower()] then return true end
+  return false
+end
+
+--- Party has a same-zone warlock who is not running Taxi (ritual lock + addon clickers).
+function Util.PartyHasWarlockWithoutAddon()
+  local found = false
+  foreachPartyUnit(function(unit)
+    if found then return end
+    if not Util.SafeCall(UnitExists, unit) or not Util.SameMap(unit) then return end
+    local _, classFile = Util.SafeCall(UnitClass, unit)
+    classFile = Util.ClassFile(classFile)
+    if classFile ~= "WARLOCK" then return end
+    local raw = Util.SafeCall(UnitName, unit)
+    local name = Util.NormalizeName(type(raw) == "string" and raw or nil)
+    if name and not Util.PlayerHasAddon(name) then
+      found = true
+    end
+  end)
+  return found
+end
+
+--- Clicker can advertise as a soft summoner: addon + party of 3 + lock without addon.
+function Util.ClickerSummonAssistReady()
+  return (Util.PartySameZoneCount() or 0) >= 3 and Util.PartyHasWarlockWithoutAddon()
 end
 
 function Util.Now()
@@ -339,4 +390,49 @@ end
 
 function Util.WallClock()
   return time()
+end
+
+function Util.SetClipboard(text)
+  if type(text) ~= "string" or text == "" then return false end
+  if type(CopyToClipboard) == "function" then
+    CopyToClipboard(text)
+    return true
+  end
+  if C_Clipboard and C_Clipboard.SetClipboard then
+    return Util.SafeCall(C_Clipboard.SetClipboard, text) and true or false
+  end
+  return false
+end
+
+--- Multi-line dump of a registry row for pasting mismatch reports.
+function Util.FormatParseDump(entry)
+  if type(entry) ~= "table" then return "" end
+  local lines = {
+    "TaxiCab parse dump",
+    "name: " .. tostring(entry.name or ""),
+    "class: " .. tostring(entry.class or ""),
+    "role: " .. tostring(entry.role or ""),
+    "channel: " .. tostring(entry.channel or ""),
+    "source: " .. tostring(entry.source or ""),
+    "zone: " .. tostring(entry.zone or ""),
+    "from: " .. tostring(entry.from or ""),
+    "dest: " .. tostring(entry.dest or ""),
+    "price: " .. tostring(entry.price or ""),
+    "tips: " .. tostring(entry.tips and true or false),
+    "assumedPrice: " .. tostring(entry.assumedPrice and true or false),
+    "qty: " .. tostring(entry.qty or ""),
+    "lastSeen: " .. tostring(entry.lastSeen or ""),
+  }
+  if entry.wallTime then
+    local stamp = entry.wallTime
+    if type(date) == "function" then
+      stamp = date("%Y-%m-%d %H:%M:%S", entry.wallTime) or entry.wallTime
+    end
+    lines[#lines + 1] = "wallTime: " .. tostring(stamp)
+  end
+  if type(entry.portals) == "table" and #entry.portals > 0 then
+    lines[#lines + 1] = "portals: " .. table.concat(entry.portals, ", ")
+  end
+  lines[#lines + 1] = "raw: " .. tostring(entry.raw or "")
+  return table.concat(lines, "\n")
 end

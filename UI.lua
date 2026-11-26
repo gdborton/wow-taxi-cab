@@ -22,6 +22,7 @@ local COLS = {
 local MEDIA = ("Interface\\AddOns\\%s\\Media\\"):format(Taxi.ADDON or "TaxiCab")
 local STATUS_TEX = {
   ready = MEDIA .. "check",
+  assist = MEDIA .. "check", -- addon clicker + lock without addon (yellow ✓)
   known = MEDIA .. "question", -- chat seller, no addon (green ?)
   unknown = MEDIA .. "question", -- who prospect / unknown (amber ?)
   blocked = MEDIA .. "cross",
@@ -145,9 +146,20 @@ local function entryHasAddon(entry)
   return entry and (entry.hasAddon or entry.source == Taxi.SOURCES.ADDON) and true or false
 end
 
+local function entrySummonAssist(entry)
+  if not entry or entry.role ~= Taxi.ROLES.CLICKER then return false end
+  if not entryHasAddon(entry) then return false end
+  if entry.summonAssist ~= nil then return entry.summonAssist and true or false end
+  return entry.ready and true or false
+end
+
 --- Ready to summon/port: Taxi addon + mats + party of 3 in zone (self + 2).
+--- Clickers use soft-ready (summonAssist) instead of mats.
 local function entryServiceReady(entry)
   if not entryHasAddon(entry) then return false end
+  if entry.role == Taxi.ROLES.CLICKER then
+    return entrySummonAssist(entry)
+  end
   if entry.ready ~= nil then return entry.ready and true or false end
   local party = tonumber(entry.party) or 0
   local mats = tonumber(entry.shards) or 0
@@ -163,15 +175,23 @@ local function entryKnownSeller(entry)
     or entry.role == Taxi.ROLES.CLICKER
 end
 
---- Row status glyph: ready (check), known (green ?), unknown (amber ?), blocked (x).
+--- Row status glyph: ready (green ✓), assist (yellow ✓), known (green ?),
+--- unknown (amber ?), blocked (x).
 local function entryStatus(entry, mode)
   if not entry or entry.demand or mode == "demand" then return nil end
   local has = entryHasAddon(entry)
-  if mode == "buyers" or mode == "clickers" then
+  if mode == "buyers" then
     return has and "ready" or "unknown"
+  end
+  if mode == "clickers" then
+    if not has then return "unknown" end
+    return entrySummonAssist(entry) and "assist" or "ready"
   end
   -- Dest / Summons / Portals
   if has then
+    if entry.role == Taxi.ROLES.CLICKER then
+      return entrySummonAssist(entry) and "assist" or "blocked"
+    end
     return entryServiceReady(entry) and "ready" or "blocked"
   end
   if entryKnownSeller(entry) then return "known" end
@@ -180,6 +200,7 @@ end
 
 local function statusColor(kind)
   if kind == "ready" or kind == "known" then return COL.ready end
+  if kind == "assist" then return COL.wait end
   if kind == "blocked" then return COL.blocked end
   return COL.wait
 end
@@ -273,12 +294,12 @@ local function showEntryTooltip(owner, entry)
   if entry.demand then
     GameTooltip:AddDoubleLine(
       "From gold/hr",
-      (entry.fromGph and entry.fromGph > 0) and Taxi.Util.FormatMoney(entry.fromGph) or "-",
+      (entry.fromGph and entry.fromGph > 0) and Taxi.Util.FormatMoney(entry.fromGph, nil, true) or "-",
       1, 1, 1, COL.accent[1], COL.accent[2], COL.accent[3]
     )
     GameTooltip:AddDoubleLine(
       "To gold/hr",
-      (entry.toGph and entry.toGph > 0) and Taxi.Util.FormatMoney(entry.toGph) or "-",
+      (entry.toGph and entry.toGph > 0) and Taxi.Util.FormatMoney(entry.toGph, nil, true) or "-",
       1, 1, 1, COL.accent[1], COL.accent[2], COL.accent[3]
     )
     if (entry.fromCount or 0) > 0 or (entry.toCount or 0) > 0 then
@@ -328,7 +349,8 @@ local function showEntryTooltip(owner, entry)
 
   local has = entryHasAddon(entry)
   local serviceRole = entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE
-  if serviceRole then
+  local assistClicker = entry.role == Taxi.ROLES.CLICKER and has and entrySummonAssist(entry)
+  if serviceRole or assistClicker then
     if not has then
       local kind = entryKnownSeller(entry) and "known" or "unknown"
       local c = statusColor(kind)
@@ -336,6 +358,22 @@ local function showEntryTooltip(owner, entry)
         "Status",
         kind == "known" and "Known seller (no Taxi addon)" or "No Taxi addon",
         1, 1, 1, c[1], c[2], c[3]
+      )
+    elseif assistClicker then
+      local c = statusColor("assist")
+      GameTooltip:AddDoubleLine(
+        "Status",
+        "Summon assist (lock without Taxi)",
+        1, 1, 1, c[1], c[2], c[3]
+      )
+      local party = tonumber(entry.party) or 0
+      GameTooltip:AddDoubleLine(
+        "Party in zone",
+        string.format("%d / 3", party),
+        1, 1, 1,
+        party >= 3 and COL.ready[1] or COL.blocked[1],
+        party >= 3 and COL.ready[2] or COL.blocked[2],
+        party >= 3 and COL.ready[3] or COL.blocked[3]
       )
     else
       local ready = entryServiceReady(entry)
@@ -384,7 +422,10 @@ local function showEntryTooltip(owner, entry)
     GameTooltip:AddLine(entry.raw, COL.body[1], COL.body[2], COL.body[3], true)
   end
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine("Click to whisper · Right-click to /who", COL.dim[1], COL.dim[2], COL.dim[3])
+  GameTooltip:AddLine(
+    "Click whisper · Right-click /who · Shift-Right-click show parse",
+    COL.dim[1], COL.dim[2], COL.dim[3]
+  )
   GameTooltip:Show()
 end
 
@@ -409,7 +450,15 @@ local function resolvePlaceFromText(text)
   return hits and hits[1] or nil
 end
 
---- Log ourselves as a buyer for this Dest search (shows on Buyers + demand).
+local function selfBuyerEntry()
+  local name = Taxi.Util.PlayerName()
+  if not name then return nil end
+  local entry = Taxi.Registry.Get(Taxi.ROLES.BUYER, name)
+  if entry and entry.self then return entry end
+  return nil
+end
+
+--- Register ourselves as a buyer for this Dest (Buyers tab + demand + comms).
 local function logDestRequest(place)
   if not place or not place.name then return end
   local name = Taxi.Util.PlayerName()
@@ -434,6 +483,64 @@ local function logDestRequest(place)
   end
 end
 
+local function cancelDestRequest()
+  local entry = selfBuyerEntry()
+  if not entry then return end
+  local name = entry.name
+  Taxi.Registry.Remove(Taxi.ROLES.BUYER, name)
+  if Taxi.Comms and Taxi.Comms.Notify then
+    Taxi.Comms.Notify("del", { role = Taxi.ROLES.BUYER, name = name })
+  end
+end
+
+--- Drop our Dest request once we're in the same parent zone as the target
+--- (Barrens clears a Crossroads request; city match not required).
+local function maybeClearArrivedRequest()
+  local entry = selfBuyerEntry()
+  if not entry or not entry.dest then return false end
+  local here = Taxi.Util.ZoneText()
+  if not here or here == "" then return false end
+  if not Taxi.Destinations.SameZone(entry.dest, here) then return false end
+  cancelDestRequest()
+  return true
+end
+
+local REQUEST_BAR_H = 26
+
+local function updateDestCta(f)
+  local bar = f and f.requestBar
+  if not bar then return end
+  if f.activeTab ~= "Dest" then
+    bar:Hide()
+    return
+  end
+  bar:Show()
+  maybeClearArrivedRequest()
+  local pending = selfBuyerEntry()
+  local place = f.selectedPlace
+  local btn = bar.btn
+  if pending then
+    local destLabel = Taxi.Destinations.FormatLabel(pending.dest) or pending.dest or "?"
+    bar.tip:SetText(string.format("Requesting %s", destLabel))
+    bar.tip:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+    btn:SetText("Cancel request")
+    btn:Enable()
+    btn._mode = "cancel"
+  elseif place then
+    bar.tip:SetText(string.format("Request travel to %s", place.name))
+    bar.tip:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    btn:SetText("Request")
+    btn:Enable()
+    btn._mode = "request"
+  else
+    bar.tip:SetText("Search a location to request")
+    bar.tip:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    btn:SetText("Request")
+    btn:Disable()
+    btn._mode = "request"
+  end
+end
+
 local function SelectDestination(f, place, fromHardware)
   if not place then return end
   -- SetText can re-enter OnTextChanged (sometimes with user=true); don't wipe selection.
@@ -446,11 +553,19 @@ local function SelectDestination(f, place, fromHardware)
   end
   f._suppressSearchChange = false
   HideSuggestions(f)
-  logDestRequest(place)
   -- SendWho must run in this hardware event (Enter / mouse-down), not from Refresh.
   if fromHardware and Taxi.Prospects and Taxi.Prospects.StartForPlace then
     Taxi.Prospects.StartForPlace(place)
   end
+  UI.Refresh()
+end
+
+--- Resume a paused multi-step /who from any Dest hardware event.
+local function resumeAwaitingWho(f)
+  if not f or f.activeTab ~= "Dest" or not f.selectedPlace then return end
+  if not Taxi.Prospects or not Taxi.Prospects.IsAwaitingClick then return end
+  if not Taxi.Prospects.IsAwaitingClick() then return end
+  Taxi.Prospects.StartForPlace(f.selectedPlace)
   UI.Refresh()
 end
 
@@ -462,17 +577,16 @@ local function UpdateSuggestions(f)
     return
   end
 
+  if query:match("^%s*$") then
+    HideSuggestions(f)
+    return
+  end
+
   local results = Taxi.Destinations.Search(query, SUGGEST_LIMIT)
   f.suggestResults = results
-  if #results == 0 or query == "" then
-    -- show popular starts when empty query focused
-    if query == "" and f.search:HasFocus() then
-      results = Taxi.Destinations.Search("", SUGGEST_LIMIT)
-      f.suggestResults = results
-    else
-      HideSuggestions(f)
-      return
-    end
+  if #results == 0 then
+    HideSuggestions(f)
+    return
   end
 
   if not f.destIndex or f.destIndex < 1 then
@@ -589,10 +703,39 @@ local function EnsureFrame()
     f.tabs[label] = btn
   end
 
+  -- Dest request strip (above search; always visible on Dest)
+  local requestBar = CreateFrame("Frame", nil, f)
+  requestBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
+  requestBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -72)
+  requestBar:SetHeight(REQUEST_BAR_H)
+  requestBar:Hide()
+  requestBar.tip = requestBar:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  requestBar.tip:SetPoint("LEFT", requestBar, "LEFT", 0, 0)
+  requestBar.tip:SetPoint("RIGHT", requestBar, "RIGHT", -118, 0)
+  requestBar.tip:SetJustifyH("LEFT")
+  requestBar.tip:SetText("Search a location to request")
+  requestBar.tip:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+  noWrap(requestBar.tip)
+  local requestBtn = CreateFrame("Button", nil, requestBar, "UIPanelButtonTemplate")
+  requestBtn:SetSize(110, 22)
+  requestBtn:SetPoint("RIGHT", requestBar, "RIGHT", 0, 0)
+  requestBtn:SetText("Request")
+  requestBtn:Disable()
+  requestBtn:SetScript("OnClick", function(self)
+    if self._mode == "cancel" then
+      cancelDestRequest()
+    elseif f.selectedPlace then
+      logDestRequest(f.selectedPlace)
+    end
+    UI.Refresh()
+  end)
+  requestBar.btn = requestBtn
+  f.requestBar = requestBar
+
   -- Dest search strip
   local searchBar = CreateFrame("Frame", nil, f)
-  searchBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
-  searchBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -72)
+  searchBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72 - REQUEST_BAR_H - 4)
+  searchBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -72 - REQUEST_BAR_H - 4)
   searchBar:SetHeight(28)
   searchBar:Hide()
   f.searchBar = searchBar
@@ -652,23 +795,26 @@ local function EnsureFrame()
     UpdateSuggestions(f)
   end
   local function onDestCommit(self)
-    -- Resume in-progress multi-step who (city → zone) with Enter.
-    if f.selectedPlace and Taxi.Prospects and Taxi.Prospects.IsAwaitingClick
-        and Taxi.Prospects.IsAwaitingClick() then
-      Taxi.Prospects.StartForPlace(f.selectedPlace)
-      UI.Refresh()
-      return
-    end
     local results = f.suggestResults or {}
     local suggestionsOpen = f.suggest and f.suggest:IsShown()
     local idx = f.destIndex or 1
     if idx < 1 then idx = 1 end
+    -- Accepting a highlighted suggestion always wins over resuming /who.
     local pick = suggestionsOpen and results[idx] or nil
     if not pick then
       pick = resolvePlaceFromText(self:GetText())
     end
-    if pick then
+    if pick and not (f.selectedPlace and pick.name == f.selectedPlace.name
+        and (self:GetText() or "") == f.selectedPlace.name
+        and not suggestionsOpen) then
       SelectDestination(f, pick, true)
+      return
+    end
+    -- Resume multi-step who (city → zone) when still on the same place.
+    if f.selectedPlace and (self:GetText() or "") == f.selectedPlace.name
+        and Taxi.Prospects and Taxi.Prospects.IsAwaitingClick
+        and Taxi.Prospects.IsAwaitingClick() then
+      resumeAwaitingWho(f)
       return
     end
     -- Already committed to this place name — Enter rescans.
@@ -819,6 +965,11 @@ local function EnsureFrame()
   panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
   panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 28)
   solid(panel, COL.panel[1], COL.panel[2], COL.panel[3], COL.panel[4])
+  panel:EnableMouse(true)
+  -- Clicks count as hardware and can continue a paused multi-step /who.
+  panel:SetScript("OnMouseDown", function()
+    resumeAwaitingWho(f)
+  end)
   f.panel = panel
 
   local headers = CreateFrame("Frame", nil, panel)
@@ -853,6 +1004,7 @@ local function EnsureFrame()
   headerLine:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -24)
   headerLine:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, -24)
   headerLine:SetHeight(1)
+  f.headerLine = headerLine
 
   local scroll = CreateFrame("ScrollFrame", "TaxiScroll", panel, "UIPanelScrollFrameTemplate")
   scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -28)
@@ -954,15 +1106,6 @@ local function EnsureFrame()
   meStatus:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
   me.status = meStatus
 
-  local broadcast = CreateFrame("Button", nil, me, "UIPanelButtonTemplate")
-  broadcast:SetSize(110, 22)
-  broadcast:SetPoint("BOTTOMLEFT", me, "BOTTOMLEFT", 0, 4)
-  broadcast:SetText("Broadcast")
-  broadcast:SetScript("OnClick", function()
-    Taxi.Comms.Notify("manual")
-    UI.Refresh()
-  end)
-
   local footer = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, 8)
   footer:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
@@ -1007,6 +1150,97 @@ function UI.PaintTabs()
       btn.underline:Hide()
     end
   end
+end
+
+--- Shift-Right-click: selectable dump (addons cannot write the OS clipboard).
+local parseDumpFrame
+local function showParseDumpDialog(entry)
+  local dump = Taxi.Util.FormatParseDump(entry)
+  if not dump or dump == "" then return end
+
+  if not parseDumpFrame then
+    local f = CreateFrame("Frame", "TaxiParseDump", UIParent)
+    f:SetSize(420, 320)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f:SetScript("OnHide", function(self)
+      if self.edit then self.edit:ClearFocus() end
+    end)
+    solid(f, COL.bg[1], COL.bg[2], COL.bg[3], COL.bg[4])
+    border(f, 1)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -10)
+    title:SetTextColor(COL.title[1], COL.title[2], COL.title[3])
+    title:SetText("Parse dump")
+    f.title = title
+
+    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+    hint:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    hint:SetText("Select text and Ctrl+C to copy")
+
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
+    close:SetScript("OnClick", function() f:Hide() end)
+
+    local scroll = CreateFrame("ScrollFrame", "TaxiParseDumpScroll", f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -48)
+    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 40)
+
+    local edit = CreateFrame("EditBox", "TaxiParseDumpEdit", scroll)
+    edit:SetMultiLine(true)
+    edit:SetFontObject(GameFontHighlightSmall)
+    edit:SetWidth(360)
+    edit:SetAutoFocus(false)
+    edit:EnableMouse(true)
+    edit:SetTextInsets(4, 4, 4, 4)
+    edit:SetScript("OnEscapePressed", function(self)
+      self:ClearFocus()
+      f:Hide()
+    end)
+    edit:SetScript("OnTextChanged", function(self, user)
+      if user then
+        -- Keep dump read-only for reporting; restore after accidental edits.
+        if f.lockedText and self:GetText() ~= f.lockedText then
+          local pos = self:GetCursorPosition()
+          self:SetText(f.lockedText)
+          self:SetCursorPosition(math.min(pos or 0, #f.lockedText))
+        end
+      end
+      local h = self:GetHeight() or 0
+      if h < 220 then h = 220 end
+      scroll:UpdateScrollChildRect()
+    end)
+    scroll:SetScrollChild(edit)
+    f.edit = edit
+    f.scroll = scroll
+
+    local done = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    done:SetSize(80, 22)
+    done:SetPoint("BOTTOM", f, "BOTTOM", 0, 10)
+    done:SetText("Close")
+    done:SetScript("OnClick", function() f:Hide() end)
+
+    tinsert(UISpecialFrames, "TaxiParseDump")
+    parseDumpFrame = f
+  end
+
+  local f = parseDumpFrame
+  local who = entry and entry.name or ""
+  f.title:SetText(who ~= "" and ("Parse dump — " .. who) or "Parse dump")
+  f.lockedText = dump
+  f.edit:SetText(dump)
+  f.edit:HighlightText()
+  f.edit:SetFocus()
+  f:Show()
+  f:Raise()
 end
 
 local function ensureRow(parent, index)
@@ -1086,7 +1320,13 @@ local function ensureRow(parent, index)
   row:SetScript("OnMouseDown", function(self, button)
     if button ~= "RightButton" then return end
     local entry = self.entry
-    if not entry or not entry.name or entry.demand or entry.self then return end
+    if not entry or not entry.name or entry.demand then return end
+    local shift = IsShiftKeyDown and IsShiftKeyDown()
+    if shift then
+      showParseDumpDialog(entry)
+      return
+    end
+    if entry.self then return end
     if Taxi.Prospects and Taxi.Prospects.WhoPlayer then
       Taxi.Prospects.WhoPlayer(entry.name)
     end
@@ -1108,7 +1348,7 @@ local function isAssumedPrice(entry)
   return entry.assumedPrice or entry.source == Taxi.SOURCES.PROSPECT
 end
 
-local function setPriceCell(fs, copper, assumed, tips)
+local function setPriceCell(fs, copper, assumed, tips, noCopper)
   if tips then
     fs:SetText("tips")
     fs:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
@@ -1119,7 +1359,7 @@ local function setPriceCell(fs, copper, assumed, tips)
     fs:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
     return
   end
-  fs:SetText(Taxi.Util.FormatMoney(copper))
+  fs:SetText(Taxi.Util.FormatMoney(copper, nil, noCopper))
   if assumed then
     fs:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
   else
@@ -1150,9 +1390,9 @@ local function fillList(f, list, emptyText, mode)
     paintStatus(row.status, entryStatus(entry, mode))
 
     if demandMode then
-      setPriceCell(row.price, entry.fromGph, false)
+      setPriceCell(row.price, entry.fromGph, false, nil, true)
       row.toGph:Show()
-      setPriceCell(row.toGph, entry.toGph, false)
+      setPriceCell(row.toGph, entry.toGph, false, nil, true)
       row.location:Hide()
       row.fromCol:Hide()
       row.toCol:Hide()
@@ -1291,60 +1531,36 @@ local function mergeDestEntries(confirmed, prospects)
   return out
 end
 
--- 1 addon+ready, 2 addon not ready, 3 known chat seller, 4 who prospect
+-- 1 addon+ready, 2 soft-ready clicker assist, 3 addon not ready,
+-- 4 known chat seller, 5 who prospect
 local function destRank(entry)
   if entryHasAddon(entry) then
-    return entryServiceReady(entry) and 1 or 2
+    if entry.role == Taxi.ROLES.CLICKER then
+      return entrySummonAssist(entry) and 2 or 3
+    end
+    return entryServiceReady(entry) and 1 or 3
   end
   if entry.prospect or entry.source == Taxi.SOURCES.PROSPECT then
-    return 4
+    return 5
   end
-  return 3
-end
-
-local function entryLocToken(entry)
-  return Taxi.Util.EntryLocation(entry) or entry.zone or entry.from
-end
-
---- Location proximity to the Dest search:
---- 0 exact place, 1 same-zone city/town (flight hubs), 2 other, 3 dungeon.
-local function locationScore(entry, place)
-  if not place or not place.name then return 2 end
-  local loc = entryLocToken(entry)
-  if not loc or loc == "" then return 2 end
-  if Taxi.Destinations.SamePlace(place.name, loc) then return 0 end
-  if Taxi.Destinations.IsDungeon(loc) then return 3 end
-  if Taxi.Destinations.SameZone(place, loc) and Taxi.Destinations.IsSettlement(loc) then
-    return 1
-  end
-  return 2
-end
-
---- Portalers in the searcher's zone float up within their group.
-local function portalLocalScore(entry)
-  if entry.role ~= Taxi.ROLES.MAGE then return 1 end
-  local here = Taxi.Util.ZoneText()
-  if not here or here == "" then return 1 end
-  local loc = entryLocToken(entry)
-  if loc and Taxi.Destinations.SamePlace(here, loc) then return 0 end
-  return 1
+  return 4
 end
 
 local function sortDestList(list, place)
   -- Precompute geo/rank keys once. Comparing inside table.sort re-ran
   -- SamePlace/SameZone/Resolve (fuzzy Search) O(n log n) times and lagged Dest.
+  -- Mages: geo is vs the player (same city first); locks: vs the Dest search.
+  local here = Taxi.Util.ZoneText()
   for i = 1, #list do
     local e = list[i]
-    e._locScore = locationScore(e, place)
+    e._locScore = Taxi.Destinations.DestLocationScore(e, place, here)
     e._destRank = destRank(e)
-    e._portalLocal = portalLocalScore(e)
     -- Tips sort as 0 copper (cheapest) on Dest.
     e._sortPrice = e.tips and 0 or (tonumber(e.price) or math.huge)
   end
   table.sort(list, function(a, b)
     if a._locScore ~= b._locScore then return a._locScore < b._locScore end
     if a._destRank ~= b._destRank then return a._destRank < b._destRank end
-    if a._portalLocal ~= b._portalLocal then return a._portalLocal < b._portalLocal end
     if a._sortPrice ~= b._sortPrice then return a._sortPrice < b._sortPrice end
     return (a.name or "") < (b.name or "")
   end)
@@ -1416,6 +1632,7 @@ local function fillDestList(f, list, scanning, awaiting, rateLimited, confirmedN
   if #list == 0 then
     emptyText = prospectEmptyText(scanning, awaiting, rateLimited, remaining)
   end
+  updateDestCta(f)
   fillList(f, list, emptyText, "dest")
   f.footer:SetText(destFooter(list, confirmedN, prospectN, scanning, awaiting, rateLimited, remaining))
   updateRefreshBtn(f)
@@ -1455,6 +1672,14 @@ function UI.RefreshProspects(placeName)
   -- Display only — do not kick off another /who from the completion callback.
   local list, scanning, awaiting, rateLimited, confirmedN, prospectN = destList(f.selectedPlace)
   fillDestList(f, list, scanning, awaiting, rateLimited, confirmedN, prospectN)
+  if f.search then
+    if awaiting then
+      -- So Enter can fire the next SendWho without clicking the box again.
+      f.search:SetFocus()
+    elseif not scanning and (f.search:GetText() or "") == (f.selectedPlace.name or "") then
+      f.search:ClearFocus()
+    end
+  end
 end
 
 function UI.RefreshListOnly()
@@ -1471,6 +1696,7 @@ function UI.RefreshListOnly()
   updateRefreshBtn(f)
   updateListHeaders(f, "dest")
   if not f.selectedPlace then
+    updateDestCta(f)
     fillList(f, {}, "search a city, region, or dungeon", "dest")
     if f.tryAgain then f.tryAgain:Hide() end
     return
@@ -1501,6 +1727,7 @@ function UI.Refresh()
   if tab == "Settings" then
     f.panel:Hide()
     f.searchBar:Hide()
+    if f.requestBar then f.requestBar:Hide() end
     HideSuggestions(f)
     f.me:Show()
     f.hint:Hide()
@@ -1535,9 +1762,11 @@ function UI.Refresh()
   f.hint:Show()
 
   if tab == "Dest" then
+    local destTop = -72 - REQUEST_BAR_H - 4 - 28 - 4
+    f.requestBar:Show()
     f.searchBar:Show()
     f.panel:ClearAllPoints()
-    f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -104)
+    f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, destTop)
     f.panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 28)
     -- Recover selection when the box shows a place name but selectedPlace was cleared.
     if not f.selectedPlace and f.search then
@@ -1547,6 +1776,7 @@ function UI.Refresh()
         if recovered then f.selectedPlace = recovered end
       end
     end
+    updateDestCta(f)
     updateRefreshBtn(f)
     updateListHeaders(f, "dest")
     if not f.selectedPlace then
@@ -1561,6 +1791,7 @@ function UI.Refresh()
   end
 
   f.searchBar:Hide()
+  if f.requestBar then f.requestBar:Hide() end
   HideSuggestions(f)
   f.panel:ClearAllPoints()
   f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
@@ -1580,7 +1811,13 @@ function UI.Refresh()
     Clickers = "clickers",
   })[tab]
   updateListHeaders(f, mode)
-  fillList(f, Taxi.Registry.List(role), tab == "Buyers" and "no buyers" or "no taxis", mode)
+  local list
+  if tab == "Summons" and Taxi.Registry.ListSummons then
+    list = Taxi.Registry.ListSummons()
+  else
+    list = Taxi.Registry.List(role)
+  end
+  fillList(f, list, tab == "Buyers" and "no buyers" or "no taxis", mode)
 end
 
 function UI.RefreshDemand()

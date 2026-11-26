@@ -41,6 +41,7 @@ local function displayUnchanged(prev, entry)
     and prev.dest == entry.dest
     and prev.zone == entry.zone
     and prev.ready == entry.ready
+    and prev.summonAssist == entry.summonAssist
     and prev.party == entry.party
     and prev.shards == entry.shards
     and prev.qty == entry.qty
@@ -244,7 +245,8 @@ function Registry.ApplyWhoSighting(sighting)
 
   local buyer = Registry.Get(Taxi.ROLES.BUYER, name)
   if buyer then
-    if buyer.dest and Taxi.Destinations.SamePlace(buyer.dest, zone) then
+    -- Same parent zone counts as arrived (Barrens clears a Crossroads request).
+    if buyer.dest and Taxi.Destinations.SameZone(buyer.dest, zone) then
       Registry.Remove(Taxi.ROLES.BUYER, name)
       if Taxi.Comms and Taxi.Comms.Notify then
         Taxi.Comms.Notify("arrived", { role = Taxi.ROLES.BUYER, name = name })
@@ -321,13 +323,27 @@ function Registry.CountDemand()
   return n
 end
 
---- Summons + portals matching a destination (for Dest tab).
+local function isDestSummoner(entry)
+  if not entry then return false end
+  if entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE then
+    return true
+  end
+  -- Soft summoner: Taxi clicker with a lock-without-addon party.
+  if entry.role == Taxi.ROLES.CLICKER then
+    return (entry.hasAddon or entry.source == Taxi.SOURCES.ADDON)
+      and (entry.summonAssist or entry.ready)
+      and true or false
+  end
+  return false
+end
+
+--- Summons + portals (+ soft-ready clickers) matching a destination (Dest tab).
 function Registry.ListForDestination(place)
   local out = {}
   local now = Taxi.Util.Now()
   for _, entry in pairs(Registry.offers) do
     if isFresh(entry, now)
-        and (entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE)
+        and isDestSummoner(entry)
         and Taxi.Destinations.EntryMatches(entry, place) then
       out[#out + 1] = entry
     end
@@ -347,12 +363,33 @@ function Registry.CountForDestination(place)
   local now = Taxi.Util.Now()
   for _, entry in pairs(Registry.offers) do
     if isFresh(entry, now)
-        and (entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE)
+        and isDestSummoner(entry)
         and Taxi.Destinations.EntryMatches(entry, place) then
       n = n + 1
     end
   end
   return n
+end
+
+--- Warlocks plus soft-ready summon-assist clickers (Summons tab).
+function Registry.ListSummons()
+  local out = Registry.List(Taxi.ROLES.WARLOCK) or {}
+  local now = Taxi.Util.Now()
+  for _, entry in pairs(Registry.offers) do
+    if isFresh(entry, now)
+        and entry.role == Taxi.ROLES.CLICKER
+        and (entry.hasAddon or entry.source == Taxi.SOURCES.ADDON)
+        and (entry.summonAssist or entry.ready) then
+      out[#out + 1] = entry
+    end
+  end
+  table.sort(out, function(a, b)
+    local ap = a.price or math.huge
+    local bp = b.price or math.huge
+    if ap ~= bp then return ap < bp end
+    return (a.name or "") < (b.name or "")
+  end)
+  return out
 end
 
 --- Rolling 60×1min observed copper, extrapolated to gold/hr by session elapsed time.

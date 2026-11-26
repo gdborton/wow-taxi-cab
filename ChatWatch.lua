@@ -59,6 +59,7 @@ local BUY_SUMMON = {
   "wtb%s+[%w'/%-]+%s+sums?%s", -- wtb kargath sum 1g
   "wtb%s+[%w'/%-]+%s+sums?$",
   "wtb.-summons?",
+  "wtb.-sums?%f[%A]", -- wtb port / sum to tb (sum not glued to a longer word)
   "can%s+i%s+get%s+a%s+summon",
   "summoning%?", -- "Summoning?" (often whispered)
   "summons?.-will%s+pay",
@@ -260,22 +261,36 @@ local function addCapitalList(set, list)
   end
 end
 
---- Leading place tokens joined by and/or ("org and uc", "tb or uc and org").
---- Stops at unrelated words ("org from tb" → org only).
+local function setSize(set)
+  local n = 0
+  for _ in pairs(set) do n = n + 1 end
+  return n
+end
+
+--- Leading place tokens joined by and/or/slash ("org and uc", "UC / TB", "tb/org").
+--- Stops at unrelated words ("UC / TB and Lvl …" → UC+TB only).
 --- Slash lists ("tb/org") go through addCapitalList so each piece Resolves.
 local function addPlaceChain(set, text)
   if type(text) ~= "string" or text == "" then return end
   local first, rest = text:match("^([%w'/%-]+)(.*)$")
   if not first then return end
+  local before = setSize(set)
   addCapitalList(set, first)
+  if setSize(set) == before then return end
   rest = rest or ""
   while true do
-    local tok, more = rest:match("^%s+and%s+([%w'/%-]+)(.*)$")
+    -- Prefer spaced "/" before and/or so "UC / TB and Lvl" keeps TB.
+    local tok, more = rest:match("^%s*/%s*([%w'/%-]+)(.*)$")
+    if not tok then
+      tok, more = rest:match("^%s+and%s+([%w'/%-]+)(.*)$")
+    end
     if not tok then
       tok, more = rest:match("^%s+or%s+([%w'/%-]+)(.*)$")
     end
     if not tok then break end
+    before = setSize(set)
     addCapitalList(set, tok)
+    if setSize(set) == before then break end
     rest = more or ""
   end
 end
@@ -360,11 +375,11 @@ local function extractMagePortals(msg, fromToken)
   if arrowRhs then
     for cap in pairs(set) do destMention[cap] = true end
   else
-    for list in msg:gmatch("to%s+([%w'/%-]+)") do
-      for _, piece in ipairs(splitPlaceList(list)) do
-        local cap = capitalFromToken(piece)
-        if cap then destMention[cap] = true end
-      end
+    -- Same place-chain as extract ("to UC / TB and Lvl …" → both capitals).
+    for tail in msg:gmatch("to%s+([%w'/%-]+.*)") do
+      local tmp = {}
+      addPlaceChain(tmp, tail)
+      for cap in pairs(tmp) do destMention[cap] = true end
     end
     for list in msg:gmatch("ports?%s+([%w'/%-]+)") do
       if not list:match("^in$") and not list:match("^in%s") then
@@ -417,9 +432,10 @@ local function portalsDestLabel(portals)
   return table.concat(labels, " / ")
 end
 
---- "org -> uc" / "org-->uc" / "tb ------ > uc" / "org → uc" → from, to
+--- "org -> uc" / "org-->uc" / "uc>tb" / "tb ------ > uc" / "org → uc" → from, to
 local function extractArrow(text)
-  local a, b = text:match("([%w'/%-]+)%s*%-+%s*>%s*([%w'/%-]+)")
+  -- Zero or more dashes so "WTB PORT UC>TB" works (not only "UC -> TB").
+  local a, b = text:match("([%w'/%-]+)%s*%-*%s*>%s*([%w'/%-]+)")
   if a and b and isPlaceToken(a) and isPlaceToken(b) then return a, b end
   a, b = text:match("([%w'/%-]+)%s*→%s*([%w'/%-]+)")
   if a and b and isPlaceToken(a) and isPlaceToken(b) then return a, b end
@@ -448,6 +464,8 @@ local function isTipsPrice(msg)
   if msg:find("pay%s+what%s+you%s+want") then return true end
   if msg:find("for%s+tips?") then return true end
   if msg:find("tips%s+welcome") then return true end
+  -- "PORTS … TIPs :)" / bare "tips" without a coin amount.
+  if msg:find("%stips?%f[%A]") or msg:find("^tips?%f[%A]") then return true end
   if msg:find("%spwyl%s*") or msg:find("^pwyl") or msg:find("%spwyl$") then return true end
   return false
 end
@@ -653,6 +671,7 @@ function ChatWatch.Parse(text, playerName, channelName, guid)
       channel = channelName,
       raw = raw,
       lastSeen = now,
+      wallTime = Taxi.Util.WallClock and Taxi.Util.WallClock() or nil,
       hasAddon = false,
       assumedPrice = (not entryTips) and opts.assumePrice and price == nil or nil,
     })
@@ -672,7 +691,13 @@ function ChatWatch.Parse(text, playerName, channelName, guid)
   end
   local localFrom = isLocalChannel(channelName)
 
-  if matches(OFFER_SUMMON, msg) and not matches(BUY_SUMMON, msg) then
+  -- WTB/LF buy intent wins over offer phrases like "sum to" / "port to"
+  -- ("WTB PORT / SUM TO TB FROM ORG" is a buyer, not a lock/mage seller).
+  local isBuySummon = matches(BUY_SUMMON, msg)
+  local isBuyPortal = matches(BUY_PORTAL, msg)
+  local isBuying = isBuySummon or isBuyPortal
+
+  if matches(OFFER_SUMMON, msg) and not isBuying then
     -- Skip vague "offering summons" with no resolvable city/zone/dungeon.
     if not hasKnownPlace(dest, from) then return end
     local tips = isTipsPrice(msg) and not price
@@ -684,7 +709,7 @@ function ChatWatch.Parse(text, playerName, channelName, guid)
   end
 
   -- Portal offers before buys: LFW/craftsman ads say "portals" without WTS.
-  if matches(OFFER_PORTAL, msg) and not matches(BUY_PORTAL, msg) then
+  if matches(OFFER_PORTAL, msg) and not isBuying then
     from = portalOfferFrom(msg, from)
     local portals = extractMagePortals(msg, from)
     -- Prefer slash-list / named capitals over a bad single-token dest ("in").
@@ -704,9 +729,7 @@ function ChatWatch.Parse(text, playerName, channelName, guid)
     })
   end
 
-  local isBuySummon = matches(BUY_SUMMON, msg)
-  local isBuyPortal = matches(BUY_PORTAL, msg)
-  if isBuySummon or isBuyPortal then
+  if isBuying then
     local isWhisper = type(channelName) == "string"
       and channelName:upper():find("WHISPER", 1, true)
     -- Whisper summon asks inherit our zone as To; everything else needs a real place.

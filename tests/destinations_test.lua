@@ -45,35 +45,52 @@ end)(), true)
 
 -- Who-zone / prospect query planning
 do
+  local prevZone = Taxi.Util.ZoneText
+  Taxi.Util.ZoneText = function() return "Undercity" end
+
   local xr = Taxi.Destinations.FindByName("The Crossroads")
   eq("crossroads not capital", Taxi.Destinations.IsCapital(xr), false)
   local zones = Taxi.Destinations.WhoZones(xr)
   eq("crossroads who city", zones[1], "The Crossroads")
   eq("crossroads who zone", zones[2], "The Barrens")
   local qs = Taxi.Prospects.QueriesFor(xr)
-  eq("crossroads two warlock queries", #qs, 2)
+  eq("crossroads one who query", #qs, 1)
   eq("crossroads warlock class", qs[1] and qs[1].class, "Warlock")
-  eq("crossroads warlock city", qs[1] and qs[1].zone, "The Crossroads")
-  eq("crossroads warlock barrens", qs[2] and qs[2].zone, "The Barrens")
-  eq("crossroads warlock min 20", qs[1] and qs[1].minLevel, 20)
+  eq("crossroads who uses parent zone", qs[1] and qs[1].zone, "The Barrens")
+  eq("crossroads who min 20", qs[1] and qs[1].minLevel, 20)
   eq(
     "crossroads who filter",
-    Taxi.Prospects.BuildWhoFilter("Warlock", "The Crossroads", 20),
-    'c-"Warlock" 20-60 z-"The Crossroads"'
+    Taxi.Prospects.BuildWhoFilter("Warlock", "The Barrens", 20),
+    'c-"Warlock" 20-60 z-"The Barrens"'
   )
 
   local org = Taxi.Destinations.FindByName("Orgrimmar")
   eq("org is capital", Taxi.Destinations.IsCapital(org), true)
   eq("org who zones single", #Taxi.Destinations.WhoZones(org), 1)
+  -- In Undercity → Orgrimmar: mage who here, portal level 40 for Org.
   local oq = Taxi.Prospects.QueriesFor(org)
-  eq("org warlock+mage queries", #oq, 2)
-  eq("org second is mage", oq[2] and oq[2].class, "Mage")
-  eq("org mage min 40", oq[2] and oq[2].minLevel, 40)
-  eq("org mage dest", oq[2] and oq[2].zone, "Orgrimmar")
+  eq("uc→org one mage query", #oq, 1)
+  eq("uc→org mage class", oq[1] and oq[1].class, "Mage")
+  eq("uc→org who zone is here", oq[1] and oq[1].zone, "Undercity")
+  eq("uc→org mage min 40", oq[1] and oq[1].minLevel, 40)
+  eq("uc→org portals dest", oq[1] and oq[1].portals and oq[1].portals[1], "Orgrimmar")
+  eq("org portal level", Taxi.Destinations.PortalLevel(org), 40)
+  eq("tb portal level", Taxi.Destinations.PortalLevel("Thunder Bluff"), 50)
+  eq("darn portal level", Taxi.Destinations.PortalLevel("Darnassus"), 50)
+  local tbq = Taxi.Prospects.QueriesFor(Taxi.Destinations.FindByName("Thunder Bluff"))
+  eq("uc→tb mage min 50", tbq[1] and tbq[1].minLevel, 50)
+
+  -- Outside a capital → capital target is still warlocks at the dest.
+  Taxi.Util.ZoneText = function() return "The Barrens" end
+  local barrensOrg = Taxi.Prospects.QueriesFor(org)
+  eq("barrens→org warlock", barrensOrg[1] and barrensOrg[1].class, "Warlock")
+  eq("barrens→org zone Org", barrensOrg[1] and barrensOrg[1].zone, "Orgrimmar")
+
+  Taxi.Util.ZoneText = prevZone
   eq(
     "org who filter",
-    Taxi.Prospects.BuildWhoFilter("Mage", "Orgrimmar", 40),
-    'c-"Mage" 40-60 z-"Orgrimmar"'
+    Taxi.Prospects.BuildWhoFilter("Mage", "Undercity", 40),
+    'c-"Mage" 40-60 z-"Undercity"'
   )
 
   eq("crossroads is settlement", Taxi.Destinations.IsSettlement("The Crossroads"), true)
@@ -86,11 +103,63 @@ do
   eq("wc same zone as barrens", Taxi.Destinations.SameZone("Wailing Caverns", "The Barrens"), true)
   eq("org not same zone as barrens", Taxi.Destinations.SameZone("Orgrimmar", "The Barrens"), false)
 
+  -- Dest sort geo: mages prefer player's city; locks prefer the Dest search.
+  local tb = Taxi.Destinations.FindByName("Thunder Bluff")
+  local mageHere = {
+    role = Taxi.ROLES.MAGE,
+    name = "Local Port",
+    from = "Undercity",
+    portals = { "Thunder Bluff", "Orgrimmar" },
+    price = 6000,
+  }
+  local mageThere = {
+    role = Taxi.ROLES.MAGE,
+    name = "Remote Port",
+    from = "Orgrimmar",
+    portals = { "Thunder Bluff", "Undercity" },
+    price = 4000,
+  }
+  local lockAtDest = {
+    role = Taxi.ROLES.WARLOCK,
+    name = "Dest Lock",
+    dest = "Thunder Bluff",
+    from = "Thunder Bluff",
+    price = 7000,
+  }
+  Taxi.Util.ZoneText = function() return "Undercity" end
+  eq("mage here locScore 0", Taxi.Destinations.DestLocationScore(mageHere, tb, "Undercity"), 0)
+  eq("mage remote locScore 2", Taxi.Destinations.DestLocationScore(mageThere, tb, "Undercity"), 2)
+  eq("mage here beats remote", 
+    Taxi.Destinations.DestLocationScore(mageHere, tb, "Undercity")
+      < Taxi.Destinations.DestLocationScore(mageThere, tb, "Undercity"), true)
+  -- Cheaper remote mage must not win on geo when player is in UC.
+  eq(
+    "mage not scored vs Dest search",
+    Taxi.Destinations.DestLocationScore(mageThere, org, "Undercity"),
+    2
+  )
+  eq("lock at dest locScore 0", Taxi.Destinations.DestLocationScore(lockAtDest, tb, "Undercity"), 0)
+  eq("lock elsewhere locScore 2", Taxi.Destinations.DestLocationScore({
+    role = Taxi.ROLES.WARLOCK,
+    dest = "Orgrimmar",
+    from = "Orgrimmar",
+  }, tb, "Undercity"), 2)
+
   eq("FormatPortals nil", Taxi.Destinations.FormatPortals(nil), nil)
   eq("FormatPortals empty", Taxi.Destinations.FormatPortals({}), nil)
   eq(
     "FormatPortals all capitals",
     Taxi.Destinations.FormatPortals(Taxi.Destinations.AllCapitals()),
+    "All capitals"
+  )
+  eq(
+    "FormatPortals horde set",
+    Taxi.Destinations.FormatPortals({ "Orgrimmar", "Undercity", "Thunder Bluff" }),
+    "All capitals"
+  )
+  eq(
+    "FormatPortals alliance set",
+    Taxi.Destinations.FormatPortals({ "Stormwind City", "Ironforge", "Darnassus" }),
     "All capitals"
   )
   eq(

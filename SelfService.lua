@@ -70,9 +70,16 @@ function Self.Snapshot()
   end
 
   if db.offerClicker then
+    local party = Taxi.Util.PartySameZoneCount()
+    local assist = Taxi.Util.ClickerSummonAssistReady and Taxi.Util.ClickerSummonAssistReady()
     roles[#roles + 1] = {
       role = Taxi.ROLES.CLICKER,
       price = tonumber(db.clickerMinPrice) or 0,
+      party = party,
+      shards = 0,
+      -- Soft-ready summoner: party of 3 + warlock without Taxi in zone.
+      ready = assist and true or false,
+      summonAssist = assist and true or false,
     }
   end
 
@@ -121,6 +128,7 @@ function Self.PublishLocal()
       party = r.party,
       shards = r.shards,
       ready = r.ready,
+      summonAssist = r.summonAssist,
       portals = r.portals,
       class = snap.class,
       lastSeen = now,

@@ -64,8 +64,29 @@ Taxi.CAPITAL_ORDER = {
   "Darnassus",
 }
 
+-- Faction portal sets (vanilla). A full set displays as "All capitals".
+Taxi.HORDE_CAPITALS = {
+  "Orgrimmar",
+  "Undercity",
+  "Thunder Bluff",
+}
+Taxi.ALLIANCE_CAPITALS = {
+  "Stormwind City",
+  "Ironforge",
+  "Darnassus",
+}
+
 Taxi.WARLOCK_SUMMON_LEVEL = 20
-Taxi.MAGE_PORTAL_LEVEL = 40
+Taxi.MAGE_PORTAL_LEVEL = 40 -- fallback when a capital isn't listed below
+-- Vanilla portal spell levels by destination capital.
+Taxi.MAGE_PORTAL_LEVELS = {
+  ["Orgrimmar"] = 40,
+  ["Undercity"] = 40,
+  ["Thunder Bluff"] = 50,
+  ["Stormwind City"] = 40,
+  ["Ironforge"] = 40,
+  ["Darnassus"] = 50,
+}
 Taxi.WHO_MAX_LEVEL = 60
 -- Assumed asking price for Dest potentials (who-list prospects).
 Taxi.ASSUMED_PRICE = 5000 -- 50s
