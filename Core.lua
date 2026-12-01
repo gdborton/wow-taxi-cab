@@ -18,6 +18,8 @@ local EVENTS = {
   "ZONE_CHANGED_NEW_AREA",
   "PLAYER_MONEY",
   "WHO_LIST_UPDATE",
+  "TRAIT_CONFIG_UPDATED",
+  "TAXIMAP_OPENED",
 }
 
 -- Public chat the player can see: joined channels + proximity/group/guild.
@@ -49,12 +51,25 @@ frame:SetScript("OnEvent", function(_, event, ...)
   if event == "ADDON_LOADED" then
     if ... ~= ADDON then return end
     Taxi.Self.Init()
+    if Taxi.Registry and Taxi.Registry.LoadKnownSellers then
+      Taxi.Registry.LoadKnownSellers()
+    end
     Taxi.Destinations.Rebuild()
+    if Taxi.FlightPaths and Taxi.FlightPaths.Rebuild then
+      Taxi.FlightPaths.Rebuild()
+    end
     Taxi.Comms.EnsurePrefix()
     if Taxi.MinimapButton and Taxi.MinimapButton.Init then
       Taxi.MinimapButton.Init()
     end
     ready = true
+    -- Catch chat /who + other addons' SendWho for the debug Who tab.
+    if Taxi.Prospects and Taxi.Prospects.EnsureWhoSendHook then
+      Taxi.Prospects.EnsureWhoSendHook()
+    end
+    if Taxi.UI and Taxi.UI.RestoreIfOpen then
+      Taxi.UI.RestoreIfOpen()
+    end
     return
   end
 
@@ -95,8 +110,18 @@ frame:SetScript("OnEvent", function(_, event, ...)
     return
   end
 
+  if event == "TAXIMAP_OPENED" then
+    if Taxi.FlightPaths and Taxi.FlightPaths.RecordTaxiMapVisit then
+      Taxi.FlightPaths.RecordTaxiMapVisit()
+    end
+    return
+  end
+
   if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
     Taxi.Destinations.Rebuild()
+    if Taxi.FlightPaths and Taxi.FlightPaths.Rebuild then
+      Taxi.FlightPaths.Rebuild()
+    end
     Taxi.Comms.EnsurePrefix()
     Taxi.Comms.EnsureChannel()
     Taxi.Self.PublishLocal()
@@ -117,6 +142,15 @@ frame:SetScript("OnEvent", function(_, event, ...)
   if event == "BAG_UPDATE" then
     Taxi.Self.PublishLocal()
     Taxi.Comms.Notify("bags")
+    Taxi.UI.Refresh()
+    return
+  end
+
+  if event == "TRAIT_CONFIG_UPDATED" then
+    -- Legacy / talent spends (e.g. Reagent Economy) can flip mage mats.
+    Taxi.Self.PublishLocal()
+    Taxi.Comms.Notify("bags")
+    if Taxi.UI and Taxi.UI.RefreshDebug then Taxi.UI.RefreshDebug() end
     Taxi.UI.Refresh()
     return
   end
@@ -164,18 +198,26 @@ SlashCmdList.TAXI = function(input)
   elseif cmd == "clear" then
     Taxi.Registry.ClearTrade()
     print(chatTag() .. ": cleared trade-chat listings.")
+  elseif cmd == "debug" then
+    if Taxi.UI and Taxi.UI.OpenDebug then
+      Taxi.UI.OpenDebug()
+    end
   elseif cmd == "status" then
     local snap = Taxi.Self.Snapshot()
+    local dbg = Taxi.Debug and Taxi.Debug.Active() and " debug" or ""
     print(string.format(
-      "%s: %s | shards=%d party=%d channel=%s offers=%d queue=%d tokens=%.0f",
+      "%s: %s | class=%s lvl=%s shards=%d party=%d channel=%s offers=%d queue=%d tokens=%.0f%s",
       chatTag(),
       snap.name or "?",
+      snap.class or "?",
+      tostring(snap.level or "?"),
       Taxi.Util.SoulShards(),
       Taxi.Util.PartySameZoneCount(),
       tostring(Taxi.Comms.channelId or "none"),
       #Taxi.Registry.List(),
       #(Taxi.Comms.queue or {}),
-      Taxi.Comms.tokens or 0
+      Taxi.Comms.tokens or 0,
+      dbg
     ))
   else
     Taxi.UI.Toggle()

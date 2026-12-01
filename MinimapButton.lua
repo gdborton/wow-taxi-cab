@@ -3,7 +3,7 @@ local _, Taxi = ...
 local MinimapButton = {}
 Taxi.MinimapButton = MinimapButton
 
-local MEDIA = ("Interface\\AddOns\\%s\\Media\\pin.png"):format(Taxi.ADDON or "TaxiCab")
+local MEDIA = ("Interface\\AddOns\\%s\\Media\\pin"):format(Taxi.ADDON or "TaxiCab")
 -- Sizes match Blizzard's MiniMap-TrackingBorder atlas (ring lives in the texture's top-left).
 local BTN_SIZE = 31
 local ICON_SIZE = 20

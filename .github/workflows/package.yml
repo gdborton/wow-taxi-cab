@@ -1,0 +1,36 @@
+name: Package
+
+# Builds CurseForge-ready TaxiCab-*.zip artifacts (no auto-upload).
+# Download from the workflow run → Artifacts, then upload on CurseForge.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "*"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build addon zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package (no upload)
+        uses: BigWigsMods/packager@v2
+        with:
+          args: -d
+          pandoc: false
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TaxiCab
+          path: .release/*.zip
+          if-no-files-found: error

@@ -3,29 +3,34 @@ local _, Taxi = ...
 local UI = {}
 Taxi.UI = UI
 
-local FRAME_W, FRAME_H = 620, 400
+local FRAME_W, FRAME_H = 620, 460
 local ROW_H = 22
 local PAD = 12
 local SUGGEST_LIMIT = 8
 -- Shared column geometry for headers + rows (x from list content left).
--- Status icon sits left of Name with no header label.
+-- Addon + Ready/Available sit far right (content width ≈ FRAME_W-56).
 local COLS = {
-  status   = { x = 4,   w = 18 },
-  name     = { x = 26,  w = 140 },
-  price    = { x = 170, w = 100 },
-  toGph    = { x = 282, w = 120 },
-  location = { x = 282, w = 260 },
-  from     = { x = 282, w = 120 },
-  to       = { x = 410, w = 140 },
+  name     = { x = 4,   w = 118 },
+  price    = { x = 126, w = 90 },
+  toGph    = { x = 224, w = 110 },
+  location = { x = 224, w = 210 },
+  from     = { x = 224, w = 110 },
+  to       = { x = 340, w = 100 },
+  status   = { x = 448, w = 44 }, -- Addon
+  ready    = { x = 496, w = 60 }, -- Ready (dest/summons/portals) or Available (clickers)
+  invite   = { x = 496, w = 68 }, -- Drive queue Invite button
 }
 
 local MEDIA = ("Interface\\AddOns\\%s\\Media\\"):format(Taxi.ADDON or "TaxiCab")
 local STATUS_TEX = {
   ready = MEDIA .. "check",
-  assist = MEDIA .. "check", -- addon clicker + lock without addon (yellow ✓)
-  known = MEDIA .. "question", -- chat seller, no addon (green ?)
-  unknown = MEDIA .. "question", -- who prospect / unknown (amber ?)
+  assist = MEDIA .. "check",
+  stale = MEDIA .. "check", -- known seller, last heard >5m (yellow)
+  known = MEDIA .. "question",
+  unknown = MEDIA .. "question",
   blocked = MEDIA .. "cross",
+  addon = MEDIA .. "check",
+  noaddon = MEDIA .. "cross",
 }
 
 local COL = {
@@ -57,6 +62,195 @@ local function solid(frame, r, g, b, a)
   t:SetAllPoints()
   t:SetColorTexture(r, g, b, a)
   return t
+end
+
+-- Polestar-like capsule switch: round disc knob, fill/edge art, 150ms slide.
+local SWITCH_MEDIA = MEDIA .. "UI\\"
+local TOGGLE_W, TOGGLE_H, KNOB, KNOB_IN, KNOB_PRESS = 36, 18, 14, 2, 4
+local SWITCH_SLIDE, SWITCH_PRESS = 0.15, 0.10
+local SWITCH_OFF_TRACK = { 0.16, 0.17, 0.20 }
+local SWITCH_OFF_EDGE = { 0.34, 0.36, 0.40 }
+local SWITCH_OFF_KNOB = { 0.62, 0.65, 0.70 }
+local SWITCH_ON_KNOB = { 0.96, 0.97, 0.99 }
+local SWITCH_OFF_SHADOW = { 0.02, 0.02, 0.03, 0.45 }
+local SWITCH_ON_SHADOW = { 0.02, 0.02, 0.03, 0.70 }
+
+local function switchEaseOut(t)
+  local u = 1 - t
+  return 1 - u * u * u * u
+end
+
+local function switchLerp(a, b, p)
+  return a + (b - a) * p
+end
+
+local function switchBlend(tex, method, a, b, p, alpha)
+  tex[method](tex, switchLerp(a[1], b[1], p), switchLerp(a[2], b[2], p), switchLerp(a[3], b[3], p), alpha)
+end
+
+local function createToggle(parent, width, height)
+  width = width or TOGGLE_W
+  height = height or TOGGLE_H
+  local scale = height / TOGGLE_H
+  local knobRest = KNOB * scale
+  local knobIn = KNOB_IN * scale
+  local knobPress = KNOB_PRESS * scale
+
+  local btn = CreateFrame("Button", nil, parent)
+  btn:SetSize(width, height)
+  btn._on = false
+  btn._p = 0
+  btn._press = 0
+  btn._hover = false
+  btn._animTo = nil
+  btn._animFrom = 0
+  btn._animT0 = 0
+  btn._pressTo = nil
+  btn._pressFrom = 0
+  btn._pressT0 = 0
+
+  local track = CreateFrame("Frame", nil, btn)
+  track:SetAllPoints(btn)
+  local edge = track:CreateTexture(nil, "BORDER")
+  edge:SetAllPoints(track)
+  edge:SetTexture(SWITCH_MEDIA .. "switch-edge")
+  local fill = track:CreateTexture(nil, "ARTWORK")
+  fill:SetAllPoints(track)
+  fill:SetTexture(SWITCH_MEDIA .. "switch-fill")
+  btn._edge, btn._fill = edge, fill
+
+  local knob = CreateFrame("Frame", nil, track)
+  knob:SetSize(knobRest, knobRest)
+  local shadow = track:CreateTexture(nil, "OVERLAY")
+  shadow:SetTexture(SWITCH_MEDIA .. "knob-shadow")
+  shadow:SetSize(knobRest + 4, knobRest + 4)
+  local disc = knob:CreateTexture(nil, "ARTWORK")
+  disc:SetAllPoints(knob)
+  disc:SetTexture(SWITCH_MEDIA .. "disc")
+  btn._knob, btn._disc, btn._shadow = knob, disc, shadow
+
+  local function paint(self)
+    local p = self._p or 0
+    local press = self._press or 0
+    local onTrack = COL.accent
+    if self._hover then
+      onTrack = {
+        math.min(1, COL.accent[1] + 0.04),
+        math.min(1, COL.accent[2] + 0.04),
+        math.min(1, COL.accent[3] + 0.04),
+      }
+    end
+    local offTrack = SWITCH_OFF_TRACK
+    if self._hover then
+      offTrack = {
+        switchLerp(SWITCH_OFF_TRACK[1], 0.28, 0.3),
+        switchLerp(SWITCH_OFF_TRACK[2], 0.30, 0.3),
+        switchLerp(SWITCH_OFF_TRACK[3], 0.34, 0.3),
+      }
+    end
+    switchBlend(self._fill, "SetVertexColor", offTrack, onTrack, p, 1)
+    switchBlend(self._edge, "SetVertexColor", SWITCH_OFF_EDGE, onTrack, p, 1)
+    switchBlend(self._disc, "SetVertexColor", SWITCH_OFF_KNOB, SWITCH_ON_KNOB, p, 1)
+    local sa = switchLerp(SWITCH_OFF_SHADOW[4], SWITCH_ON_SHADOW[4], p)
+    self._shadow:SetVertexColor(SWITCH_ON_SHADOW[1], SWITCH_ON_SHADOW[2], SWITCH_ON_SHADOW[3], sa)
+    local kw = knobRest + knobPress * press
+    self._knob:SetSize(kw, knobRest)
+    self._shadow:SetSize(kw + 4, knobRest + 4)
+    local x = knobIn + (width - 2 * knobIn - kw) * p
+    self._knob:ClearAllPoints()
+    self._knob:SetPoint("LEFT", self, "LEFT", x, 0)
+    self._shadow:ClearAllPoints()
+    self._shadow:SetPoint("CENTER", self._knob, "CENTER", 0, -1)
+  end
+  btn._paint = paint
+
+  local function tick(self)
+    local now = (GetTime and GetTime()) or 0
+    local busy = false
+    if self._animTo ~= nil then
+      local dur = SWITCH_SLIDE
+      local t = dur > 0 and (now - self._animT0) / dur or 1
+      if t >= 1 then
+        self._p = self._animTo
+        self._animTo = nil
+      else
+        self._p = switchLerp(self._animFrom, self._animTo, switchEaseOut(t))
+        busy = true
+      end
+    end
+    if self._pressTo ~= nil then
+      local dur = SWITCH_PRESS
+      local t = dur > 0 and (now - self._pressT0) / dur or 1
+      if t >= 1 then
+        self._press = self._pressTo
+        self._pressTo = nil
+      else
+        self._press = switchLerp(self._pressFrom, self._pressTo, switchEaseOut(t))
+        busy = true
+      end
+    end
+    paint(self)
+    if not busy then self:SetScript("OnUpdate", nil) end
+  end
+
+  function btn:SetChecked(on, instant)
+    on = on and true or false
+    local to = on and 1 or 0
+    self._on = on
+    if instant or self._p == nil then
+      self._p = to
+      self._animTo = nil
+      paint(self)
+      return
+    end
+    if math.abs((self._p or 0) - to) < 0.001 and self._animTo == nil then
+      return
+    end
+    self._animFrom = self._p or (1 - to)
+    self._animTo = to
+    self._animT0 = (GetTime and GetTime()) or 0
+    self:SetScript("OnUpdate", tick)
+  end
+  function btn:GetChecked()
+    return self._on
+  end
+
+  btn:EnableMouse(true)
+  btn:RegisterForClicks("LeftButtonUp")
+  btn:SetScript("OnEnter", function(self)
+    self._hover = true
+    paint(self)
+  end)
+  btn:SetScript("OnLeave", function(self)
+    self._hover = false
+    if (self._press or 0) > 0 then
+      self._pressFrom = self._press
+      self._pressTo = 0
+      self._pressT0 = (GetTime and GetTime()) or 0
+      self:SetScript("OnUpdate", tick)
+    else
+      paint(self)
+    end
+  end)
+  btn:SetScript("OnMouseDown", function(self, button)
+    if button ~= "LeftButton" then return end
+    self._pressFrom = self._press or 0
+    self._pressTo = 1
+    self._pressT0 = (GetTime and GetTime()) or 0
+    self:SetScript("OnUpdate", tick)
+  end)
+  btn:SetScript("OnMouseUp", function(self)
+    self._pressFrom = self._press or 0
+    self._pressTo = 0
+    self._pressT0 = (GetTime and GetTime()) or 0
+    self:SetScript("OnUpdate", tick)
+  end)
+  btn:SetScript("OnClick", function(self)
+    self:SetChecked(not self:GetChecked(), false)
+    if self._onClick then self:_onClick() end
+  end)
+  paint(btn)
+  return btn
 end
 
 local function border(frame, thickness)
@@ -153,16 +347,20 @@ local function entrySummonAssist(entry)
   return entry.ready and true or false
 end
 
---- Ready to summon/port: Taxi addon + mats + party of 3 in zone (self + 2).
---- Clickers use soft-ready (summonAssist) instead of mats.
+--- Ready: warlock = mats + party of 3 (not full); mage = mats + not full;
+--- soft-summon clickers = assist and not full. Full party (5) = not ready.
 local function entryServiceReady(entry)
   if not entryHasAddon(entry) then return false end
+  local party = tonumber(entry.party) or 0
+  if party >= 5 then return false end
   if entry.role == Taxi.ROLES.CLICKER then
     return entrySummonAssist(entry)
   end
-  if entry.ready ~= nil then return entry.ready and true or false end
-  local party = tonumber(entry.party) or 0
   local mats = tonumber(entry.shards) or 0
+  if entry.role == Taxi.ROLES.MAGE then
+    return mats >= 1
+  end
+  if entry.ready ~= nil then return entry.ready and true or false end
   return party >= 3 and mats >= 1
 end
 
@@ -175,33 +373,67 @@ local function entryKnownSeller(entry)
     or entry.role == Taxi.ROLES.CLICKER
 end
 
---- Row status glyph: ready (green ✓), assist (yellow ✓), known (green ?),
---- unknown (amber ?), blocked (x).
-local function entryStatus(entry, mode)
-  if not entry or entry.demand or mode == "demand" then return nil end
-  local has = entryHasAddon(entry)
-  if mode == "buyers" then
-    return has and "ready" or "unknown"
-  end
-  if mode == "clickers" then
-    if not has then return "unknown" end
-    return entrySummonAssist(entry) and "assist" or "ready"
-  end
-  -- Dest / Summons / Portals
-  if has then
-    if entry.role == Taxi.ROLES.CLICKER then
-      return entrySummonAssist(entry) and "assist" or "blocked"
+local function showsAddonColumn(mode)
+  return mode ~= "demand"
+end
+
+local function showsReadyColumn(mode)
+  -- Drive queue is riders — always "ready"; no Ready column.
+  return mode == "dest" or mode == "summons" or mode == "portals"
+end
+
+local function showsAvailableColumn(mode)
+  return mode == "clickers"
+end
+
+local function roleTag(entry)
+  if not entry or not entry.role then return "" end
+  if entry.role == Taxi.ROLES.WARLOCK then return "[S] " end
+  if entry.role == Taxi.ROLES.MAGE then return "[P] " end
+  if entry.role == Taxi.ROLES.CLICKER then return "[C] " end
+  return ""
+end
+
+--- Addon column: green ✓ if Taxi installed, red x otherwise.
+local function entryAddonKind(entry, mode)
+  if not showsAddonColumn(mode) or not entry or entry.demand then return nil end
+  return entryHasAddon(entry) and "addon" or "noaddon"
+end
+
+--- Clickers tab Available: green if solo (not in a party), red if grouped.
+local function entryAvailableKind(entry, mode)
+  if not showsAvailableColumn(mode) or not entry then return nil end
+  local party = tonumber(entry.party)
+  if party == nil then return "unknown" end
+  if party >= 2 then return "blocked" end
+  return "ready"
+end
+
+--- Ready column: green ✓ if ready or recent known seller, yellow ✓ if known
+--- seller last heard >5m, yellow ? if no addon, red x if addon not ready.
+local function entryReadyKind(entry, mode)
+  if not showsReadyColumn(mode) or not entry or entry.demand then return nil end
+  if entryKnownSeller(entry) then
+    if Taxi.Registry.IsKnownSellerStale and Taxi.Registry.IsKnownSellerStale(entry) then
+      return "stale"
     end
+    return "ready"
+  end
+  if not entryHasAddon(entry) then return "unknown" end
+  if entry.role == Taxi.ROLES.CLICKER then
+    if not entrySummonAssist(entry) then return "blocked" end
     return entryServiceReady(entry) and "ready" or "blocked"
   end
-  if entryKnownSeller(entry) then return "known" end
-  return "unknown"
+  if entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE then
+    return entryServiceReady(entry) and "ready" or "blocked"
+  end
+  return nil
 end
 
 local function statusColor(kind)
-  if kind == "ready" or kind == "known" then return COL.ready end
-  if kind == "assist" then return COL.wait end
-  if kind == "blocked" then return COL.blocked end
+  if kind == "ready" or kind == "known" or kind == "addon" then return COL.ready end
+  if kind == "assist" or kind == "stale" then return COL.wait end
+  if kind == "blocked" or kind == "noaddon" then return COL.blocked end
   return COL.wait
 end
 
@@ -319,22 +551,35 @@ local function showEntryTooltip(owner, entry)
   end
   if entry.tips then
     GameTooltip:AddDoubleLine("Price", "tips", 1, 1, 1, COL.dim[1], COL.dim[2], COL.dim[3])
-  elseif entry.price then
+  else
+    local price = entry.price
     local assumed = entry.assumedPrice or entry.source == Taxi.SOURCES.PROSPECT
-    local pr, pg, pb = COL.accent[1], COL.accent[2], COL.accent[3]
-    if assumed then
-      pr, pg, pb = COL.dim[1], COL.dim[2], COL.dim[3]
+    -- Dest soft-summon clickers: same assumed fare as other Dest taxis.
+    if entry.role == Taxi.ROLES.CLICKER and UI.frame and isRideMode(UI.frame) then
+      price = Taxi.ASSUMED_PRICE or 5000
+      assumed = true
     end
-    GameTooltip:AddDoubleLine("Price", Taxi.Util.FormatMoney(entry.price), 1, 1, 1, pr, pg, pb)
-    if assumed then
-      GameTooltip:AddLine("Assumed price", COL.dim[1], COL.dim[2], COL.dim[3])
+    if price then
+      local pr, pg, pb = COL.accent[1], COL.accent[2], COL.accent[3]
+      if assumed then
+        pr, pg, pb = COL.dim[1], COL.dim[2], COL.dim[3]
+      end
+      GameTooltip:AddDoubleLine("Price", Taxi.Util.FormatMoney(price), 1, 1, 1, pr, pg, pb)
+      if assumed then
+        GameTooltip:AddLine("Assumed price", COL.dim[1], COL.dim[2], COL.dim[3])
+      end
     end
   end
   local loc = locationLabel(entry)
   if loc and loc ~= "-" then
     GameTooltip:AddDoubleLine("Location", loc, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
   end
-  if entry.from or entry.dest then
+  if entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.CLICKER then
+    local toLabel = Taxi.Util.EntrySummonDest(entry)
+    if toLabel and toLabel ~= "" then
+      GameTooltip:AddDoubleLine("Summoning to", toLabel, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
+    end
+  elseif entry.from or entry.dest then
     local fromLabel = Taxi.Destinations.FormatLabel(entry.from) or entry.from or "-"
     local toLabel = Taxi.Destinations.FormatLabel(entry.dest) or entry.dest or "-"
     GameTooltip:AddDoubleLine("From", fromLabel, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
@@ -348,69 +593,85 @@ local function showEntryTooltip(owner, entry)
   GameTooltip:AddDoubleLine("Source", discovered, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
 
   local has = entryHasAddon(entry)
+  local ac = statusColor(has and "addon" or "noaddon")
+  GameTooltip:AddDoubleLine(
+    "Addon",
+    has and "Taxi installed" or "No Taxi addon",
+    1, 1, 1, ac[1], ac[2], ac[3]
+  )
+
+  local onClickers = UI.frame and UI.frame.mode == "Drive" and UI.frame.driveSub == "clickers"
+  if onClickers then
+    local availKind = entryAvailableKind(entry, "clickers")
+    local vc = statusColor(availKind or "unknown")
+    local party = tonumber(entry.party)
+    local availLabel
+    if party == nil then
+      availLabel = "Unknown"
+    elseif party >= 2 then
+      availLabel = "In a party"
+    else
+      availLabel = "Available"
+    end
+    GameTooltip:AddDoubleLine("Available", availLabel, 1, 1, 1, vc[1], vc[2], vc[3])
+  end
+
   local serviceRole = entry.role == Taxi.ROLES.WARLOCK or entry.role == Taxi.ROLES.MAGE
   local assistClicker = entry.role == Taxi.ROLES.CLICKER and has and entrySummonAssist(entry)
-  if serviceRole or assistClicker then
-    if not has then
-      local kind = entryKnownSeller(entry) and "known" or "unknown"
-      local c = statusColor(kind)
-      GameTooltip:AddDoubleLine(
-        "Status",
-        kind == "known" and "Known seller (no Taxi addon)" or "No Taxi addon",
-        1, 1, 1, c[1], c[2], c[3]
-      )
+  if not onClickers and (serviceRole or assistClicker or entryKnownSeller(entry)) then
+    local readyKind = entryReadyKind(entry, "dest")
+    local rc = statusColor(readyKind or "unknown")
+    local readyLabel
+    if entryKnownSeller(entry) then
+      if readyKind == "stale" then
+        readyLabel = "Known seller (last heard >5m)"
+      else
+        readyLabel = "Known seller"
+      end
+    elseif not has then
+      readyLabel = "Unknown"
     elseif assistClicker then
-      local c = statusColor("assist")
-      GameTooltip:AddDoubleLine(
-        "Status",
-        "Summon assist (lock without Taxi)",
-        1, 1, 1, c[1], c[2], c[3]
-      )
-      local party = tonumber(entry.party) or 0
-      GameTooltip:AddDoubleLine(
-        "Party in zone",
-        string.format("%d / 3", party),
-        1, 1, 1,
-        party >= 3 and COL.ready[1] or COL.blocked[1],
-        party >= 3 and COL.ready[2] or COL.blocked[2],
-        party >= 3 and COL.ready[3] or COL.blocked[3]
-      )
+      readyLabel = "Summon assist (lock without Taxi)"
+    elseif entryServiceReady(entry) then
+      readyLabel = entry.role == Taxi.ROLES.MAGE and "Ready to port" or "Ready to summon"
     else
-      local ready = entryServiceReady(entry)
-      local kind = ready and "ready" or "blocked"
-      local c = statusColor(kind)
-      GameTooltip:AddDoubleLine(
-        "Status",
-        ready and "Ready to summon/port" or "Not ready",
-        1, 1, 1, c[1], c[2], c[3]
-      )
-      local party = tonumber(entry.party) or 0
-      local mats = tonumber(entry.shards) or 0
-      GameTooltip:AddDoubleLine(
-        "Party in zone",
-        string.format("%d / 3", party),
-        1, 1, 1,
-        party >= 3 and COL.ready[1] or COL.blocked[1],
-        party >= 3 and COL.ready[2] or COL.blocked[2],
-        party >= 3 and COL.ready[3] or COL.blocked[3]
-      )
-      GameTooltip:AddDoubleLine(
-        matsLabel(entry),
-        tostring(mats),
-        1, 1, 1,
-        mats >= 1 and COL.ready[1] or COL.blocked[1],
-        mats >= 1 and COL.ready[2] or COL.blocked[2],
-        mats >= 1 and COL.ready[3] or COL.blocked[3]
-      )
+      readyLabel = "Not ready"
     end
-  else
-    local kind = has and "ready" or "unknown"
-    local c = statusColor(kind)
-    GameTooltip:AddDoubleLine(
-      "Addon",
-      has and "Taxi installed" or "No Taxi addon",
-      1, 1, 1, c[1], c[2], c[3]
-    )
+    GameTooltip:AddDoubleLine("Ready", readyLabel, 1, 1, 1, rc[1], rc[2], rc[3])
+
+    if has and (serviceRole or assistClicker) then
+      local mats = tonumber(entry.shards) or 0
+      local mage = entry.role == Taxi.ROLES.MAGE
+      local party = tonumber(entry.party) or 0
+      local partyOk = mage and party < 5 or (party >= 3 and party < 5)
+      local partyLabel = party >= 5 and "full" or (mage and tostring(party) or string.format("%d / 3", party))
+      if serviceRole or not mage then
+        GameTooltip:AddDoubleLine(
+          "Party in zone",
+          partyLabel,
+          1, 1, 1,
+          partyOk and COL.ready[1] or COL.blocked[1],
+          partyOk and COL.ready[2] or COL.blocked[2],
+          partyOk and COL.ready[3] or COL.blocked[3]
+        )
+      end
+      if entry.role ~= Taxi.ROLES.CLICKER or not assistClicker then
+        local matsText = tostring(mats)
+        if mage and entry.self and Taxi.Util.HasReagentEconomy and Taxi.Util.HasReagentEconomy() then
+          matsText = "Reagent Economy"
+        end
+        if entry.role ~= Taxi.ROLES.CLICKER then
+          GameTooltip:AddDoubleLine(
+            matsLabel(entry),
+            matsText,
+            1, 1, 1,
+            mats >= 1 and COL.ready[1] or COL.blocked[1],
+            mats >= 1 and COL.ready[2] or COL.blocked[2],
+            mats >= 1 and COL.ready[3] or COL.blocked[3]
+          )
+        end
+      end
+    end
   end
 
   if entry.level then
@@ -422,20 +683,100 @@ local function showEntryTooltip(owner, entry)
     GameTooltip:AddLine(entry.raw, COL.body[1], COL.body[2], COL.body[3], true)
   end
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine(
-    "Click whisper · Right-click /who · Shift-Right-click show parse",
-    COL.dim[1], COL.dim[2], COL.dim[3]
-  )
+  local hint = "Click whisper · Right-click /who"
+  if Taxi.Debug and Taxi.Debug.Active and Taxi.Debug.Active() then
+    hint = hint .. " · Shift-Right-click show parse"
+  end
+  GameTooltip:AddLine(hint, COL.dim[1], COL.dim[2], COL.dim[3])
   GameTooltip:Show()
 end
 
-local TAB_ORDER = { "Dest", "Summons", "Portals", "Clickers", "Buyers", "Demand", "Settings" }
-local TAB_ROLE = {
-  Summons = function() return Taxi.ROLES.WARLOCK end,
-  Portals = function() return Taxi.ROLES.MAGE end,
-  Clickers = function() return Taxi.ROLES.CLICKER end,
-  Buyers = function() return Taxi.ROLES.BUYER end,
+local MODE_ORDER = { "Ride", "Drive" }
+local DRIVE_SUB_ORDER = {
+  { id = "queue", label = "Queue" },
+  { id = "demand", label = "Demand" },
+  { id = "warlocks", label = "Warlocks", count = true },
+  { id = "mages", label = "Mages", count = true },
+  { id = "clickers", label = "Clickers", count = true },
+  { id = "riders", label = "Riders", count = true },
 }
+local DRIVE_STATUS_H = 44
+local DRIVE_SUB_H = 22
+
+local function isRideMode(f)
+  return f and (f.mode == "Ride" or f.mode == "Dest")
+end
+
+local function persistMode(f)
+  local db = Taxi.Self and Taxi.Self.DB and Taxi.Self.DB()
+  if not db or not f then return end
+  db.uiMode = f.mode
+  db.driveSub = f.driveSub
+end
+
+local function persistOpen(shown)
+  local db = Taxi.Self and Taxi.Self.DB and Taxi.Self.DB()
+  if not db then return end
+  db.uiOpen = shown and true or false
+end
+
+local function loadSavedMode()
+  local db = Taxi.Self and Taxi.Self.DB and Taxi.Self.DB()
+  local mode = db and db.uiMode
+  if mode == "Dest" then mode = "Ride" end
+  if mode ~= "Ride" and mode ~= "Drive" then mode = "Ride" end
+  local sub = db and db.driveSub
+  -- Legacy combined Drivers tab → Warlocks.
+  if sub == "road" or sub == "Drivers" then sub = "warlocks" end
+  if sub ~= "queue" and sub ~= "demand"
+      and sub ~= "warlocks" and sub ~= "mages" and sub ~= "clickers"
+      and sub ~= "riders" then
+    sub = "queue"
+  end
+  return mode, sub
+end
+
+local function driveSubRole(sub)
+  if sub == "warlocks" then return Taxi.ROLES.WARLOCK end
+  if sub == "mages" then return Taxi.ROLES.MAGE end
+  if sub == "clickers" then return Taxi.ROLES.CLICKER end
+  return nil
+end
+
+local function driveSubListMode(sub)
+  if sub == "warlocks" then return "summons" end
+  if sub == "mages" then return "portals" end
+  if sub == "clickers" then return "clickers" end
+  return nil
+end
+
+local function driverMatchCtx()
+  local zone = Taxi.Util.ZoneText() or ""
+  local canSummon = Taxi.Self and Taxi.Self.CanSummon and Taxi.Self.CanSummon()
+  local canPortal = Taxi.Self and Taxi.Self.CanPortal and Taxi.Self.CanPortal()
+  local db = Taxi.Self and Taxi.Self.DB and Taxi.Self.DB()
+  if db then
+    if canSummon and not db.offerSummon then canSummon = false end
+    if canPortal and not db.offerPortal then canPortal = false end
+  end
+  if Taxi.Self and Taxi.Self.IsPausedInDungeon and Taxi.Self.IsPausedInDungeon() then
+    canSummon, canPortal = false, false
+  end
+  local portals = nil
+  if canPortal then
+    if Taxi.Self.EnabledPortals then
+      portals = Taxi.Self.EnabledPortals()
+    elseif Taxi.Destinations and Taxi.Destinations.AllCapitals then
+      portals = Taxi.Destinations.AllCapitals()
+    end
+  end
+  return {
+    zone = zone,
+    canSummon = canSummon and true or false,
+    canPortal = canPortal and true or false,
+    portals = portals,
+  }
+end
 
 local function HideSuggestions(f)
   if f.suggest then f.suggest:Hide() end
@@ -458,7 +799,11 @@ local function selfBuyerEntry()
   return nil
 end
 
+--- Forward-declared: whisper best ready seller after destList exists.
+local whisperReadyDestSeller
+
 --- Register ourselves as a buyer for this Dest (Buyers tab + demand + comms).
+--- Also whispers a known ready seller when one is listed for that Dest.
 local function logDestRequest(place)
   if not place or not place.name then return end
   local name = Taxi.Util.PlayerName()
@@ -480,6 +825,9 @@ local function logDestRequest(place)
   })
   if entry and Taxi.Comms and Taxi.Comms.Notify then
     Taxi.Comms.Notify("buyer", entry)
+  end
+  if whisperReadyDestSeller then
+    whisperReadyDestSeller(place)
   end
 end
 
@@ -510,7 +858,7 @@ local REQUEST_BAR_H = 26
 local function updateDestCta(f)
   local bar = f and f.requestBar
   if not bar then return end
-  if f.activeTab ~= "Dest" then
+  if not isRideMode(f) or f.settingsOpen then
     bar:Hide()
     return
   end
@@ -527,7 +875,7 @@ local function updateDestCta(f)
     btn:Enable()
     btn._mode = "cancel"
   elseif place then
-    bar.tip:SetText(string.format("Request travel to %s", place.name))
+    bar.tip:SetText(string.format("Request a ride to %s", place.name))
     bar.tip:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
     btn:SetText("Request")
     btn:Enable()
@@ -562,7 +910,7 @@ end
 
 --- Resume a paused multi-step /who from any Dest hardware event.
 local function resumeAwaitingWho(f)
-  if not f or f.activeTab ~= "Dest" or not f.selectedPlace then return end
+  if not f or not isRideMode(f) or not f.selectedPlace then return end
   if not Taxi.Prospects or not Taxi.Prospects.IsAwaitingClick then return end
   if not Taxi.Prospects.IsAwaitingClick() then return end
   Taxi.Prospects.StartForPlace(f.selectedPlace)
@@ -570,7 +918,7 @@ local function resumeAwaitingWho(f)
 end
 
 local function UpdateSuggestions(f)
-  if not f.suggest or f.activeTab ~= "Dest" then return end
+  if not f.suggest or not isRideMode(f) then return end
   local query = f.search:GetText() or ""
   if f.selectedPlace and query == f.selectedPlace.name then
     HideSuggestions(f)
@@ -615,8 +963,10 @@ local function UpdateSuggestions(f)
   end
 end
 
--- Forward-declared: EnsureFrame's OnUpdate closes over this before its body runs.
+-- Forward-declared: EnsureFrame's OnUpdate closes over these before bodies run.
 local updateRefreshBtn
+local updateDriveStatus
+local updateWhoFooter
 
 local function EnsureFrame()
   if UI.frame then return UI.frame end
@@ -630,6 +980,8 @@ local function EnsureFrame()
   f:SetClampedToScreen(true)
   f:SetFrameStrata("DIALOG")
   f:Hide()
+  f:SetScript("OnShow", function() persistOpen(true) end)
+  f:SetScript("OnHide", function() persistOpen(false) end)
   solid(f, COL.bg[1], COL.bg[2], COL.bg[3], COL.bg[4])
   border(f, 1)
   tinsert(UISpecialFrames, "TaxiFrame")
@@ -668,18 +1020,24 @@ local function EnsureFrame()
   end
   close:SetScript("OnClick", function() f:Hide() end)
 
+  local savedMode, savedSub = loadSavedMode()
+  f.mode = savedMode
+  f.driveSub = savedSub
+  f.settingsOpen = false
+  f.tabs = {}
+  f.driveSubs = {}
+
   local tabBar = CreateFrame("Frame", nil, f)
   tabBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -40)
   tabBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -40)
   tabBar:SetHeight(24)
-  f.tabs = {}
-  f.activeTab = "Dest"
+  f.tabBar = tabBar
 
-  local tabWidth = 78
-  for i, label in ipairs(TAB_ORDER) do
+  local modeWidth = 72
+  for i, label in ipairs(MODE_ORDER) do
     local btn = CreateFrame("Button", nil, tabBar)
-    btn:SetSize(tabWidth, 24)
-    btn:SetPoint("LEFT", tabBar, "LEFT", (i - 1) * (tabWidth + 3), 0)
+    btn:SetSize(modeWidth, 24)
+    btn:SetPoint("LEFT", tabBar, "LEFT", (i - 1) * (modeWidth + 4), 0)
     btn.bg = solid(btn, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
     btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     btn.fs:SetPoint("CENTER")
@@ -692,15 +1050,128 @@ local function EnsureFrame()
     btn.underline:Hide()
     btn.label = label
     btn:SetScript("OnClick", function()
-      f.activeTab = label
+      f.mode = label
+      f.settingsOpen = false
+      persistMode(f)
       HideSuggestions(f)
       UI.Refresh()
     end)
     btn:SetScript("OnEnter", function(self)
-      if f.activeTab ~= self.label then self.fs:SetTextColor(1, 1, 1) end
+      if f.mode ~= self.label then self.fs:SetTextColor(1, 1, 1) end
     end)
     btn:SetScript("OnLeave", function() UI.PaintTabs() end)
     f.tabs[label] = btn
+  end
+
+  -- Settings gear on the Ride/Drive bar (same tab chrome, not a WoW panel button).
+  local gear = CreateFrame("Button", nil, tabBar)
+  gear:SetSize(28, 24)
+  gear:SetPoint("LEFT", tabBar, "LEFT", 2 * (modeWidth + 4) + 4, 0)
+  gear.bg = solid(gear, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+  gear.icon = gear:CreateTexture(nil, "ARTWORK")
+  gear.icon:SetSize(16, 16)
+  gear.icon:SetPoint("CENTER")
+  gear.icon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+  gear.underline = gear:CreateTexture(nil, "ARTWORK")
+  gear.underline:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+  gear.underline:SetPoint("BOTTOMLEFT", gear, "BOTTOMLEFT", 1, 0)
+  gear.underline:SetPoint("BOTTOMRIGHT", gear, "BOTTOMRIGHT", -1, 0)
+  gear.underline:SetHeight(2)
+  gear.underline:Hide()
+  gear:SetScript("OnClick", function()
+    f.settingsOpen = not f.settingsOpen
+    HideSuggestions(f)
+    UI.Refresh()
+  end)
+  gear:SetScript("OnEnter", function(self)
+    if not f.settingsOpen then
+      self.bg:SetColorTexture(COL.tabOnBg[1], COL.tabOnBg[2], COL.tabOnBg[3], 1)
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText("Settings — offers, prices, tip")
+    GameTooltip:Show()
+  end)
+  gear:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+    UI.PaintTabs()
+  end)
+  f.gearBtn = gear
+
+  -- Drive status strip: one action button (Find … or Broker)
+  local driveStatus = CreateFrame("Frame", nil, f)
+  driveStatus:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
+  driveStatus:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -72)
+  driveStatus:SetHeight(DRIVE_STATUS_H)
+  driveStatus:Hide()
+  local STATUS_BTN_W = 130
+  driveStatus.line = driveStatus:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  driveStatus.line:SetPoint("TOPLEFT", driveStatus, "TOPLEFT", 0, -2)
+  driveStatus.line:SetPoint("RIGHT", driveStatus, "RIGHT", -(STATUS_BTN_W + 8), 0)
+  driveStatus.line:SetJustifyH("LEFT")
+  driveStatus.line:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+
+  local actionBtn = CreateFrame("Button", nil, driveStatus, "UIPanelButtonTemplate")
+  actionBtn:SetSize(STATUS_BTN_W, 22)
+  actionBtn:SetPoint("TOPRIGHT", driveStatus, "TOPRIGHT", 0, 0)
+  actionBtn:SetText("Broker")
+  actionBtn:Hide()
+  actionBtn._cdAccum = 0
+  actionBtn:SetScript("OnClick", function()
+    UI.DriveStatusAction()
+  end)
+  actionBtn:SetScript("OnUpdate", function(self, dt)
+    if not self._readyAt then return end
+    self._cdAccum = (self._cdAccum or 0) + dt
+    if self._cdAccum < 0.2 then return end
+    self._cdAccum = 0
+    if UI.frame then updateDriveStatus(UI.frame) end
+  end)
+  driveStatus.actionBtn = actionBtn
+  -- Aliases for older call sites / cooldown helpers.
+  driveStatus.findBtn = actionBtn
+  driveStatus.findClickers = actionBtn
+  driveStatus.barkerBtn = actionBtn
+
+  driveStatus.sub = driveStatus:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  driveStatus.sub:SetPoint("TOPLEFT", driveStatus.line, "BOTTOMLEFT", 0, -4)
+  driveStatus.sub:SetPoint("RIGHT", driveStatus, "RIGHT", -(STATUS_BTN_W + 8), 0)
+  driveStatus.sub:SetJustifyH("LEFT")
+  driveStatus.sub:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+  f.driveStatus = driveStatus
+
+  -- Drive sub-nav (Queue / Demand / Warlocks / Mages / Clickers / Riders)
+  local driveSubBar = CreateFrame("Frame", nil, f)
+  driveSubBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72 - DRIVE_STATUS_H - 2)
+  driveSubBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -72 - DRIVE_STATUS_H - 2)
+  driveSubBar:SetHeight(DRIVE_SUB_H)
+  driveSubBar:Hide()
+  f.driveSubBar = driveSubBar
+  local subGap = 3
+  local subCount = #DRIVE_SUB_ORDER
+  local subW = math.floor((FRAME_W - PAD * 2 - subGap * (subCount - 1)) / subCount)
+  for i, info in ipairs(DRIVE_SUB_ORDER) do
+    local btn = CreateFrame("Button", nil, driveSubBar)
+    btn:SetSize(subW, DRIVE_SUB_H)
+    btn:SetPoint("LEFT", driveSubBar, "LEFT", (i - 1) * (subW + subGap), 0)
+    btn.bg = solid(btn, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+    btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    btn.fs:SetPoint("CENTER")
+    btn.fs:SetText(info.label)
+    btn.underline = btn:CreateTexture(nil, "ARTWORK")
+    btn.underline:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+    btn.underline:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, 0)
+    btn.underline:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 0)
+    btn.underline:SetHeight(2)
+    btn.underline:Hide()
+    btn.subId = info.id
+    btn.baseLabel = info.label
+    btn.showCount = info.count and true or false
+    btn:SetScript("OnClick", function()
+      f.driveSub = info.id
+      persistMode(f)
+      UI.Refresh()
+    end)
+    f.driveSubs[info.id] = btn
   end
 
   -- Dest request strip (above search; always visible on Dest)
@@ -880,7 +1351,7 @@ local function EnsureFrame()
   f.refreshBtn = refreshBtn
   f._whoCountdownAccum = 0
   searchBar:SetScript("OnUpdate", function(_, dt)
-    if f.activeTab ~= "Dest" or not f.selectedPlace then return end
+    if not isRideMode(f) or not f.selectedPlace then return end
     if not Taxi.Prospects or not Taxi.Prospects.RateLimitRemaining then return end
     if not f._whoCountdownActive
         and (Taxi.Prospects.RateLimitRemaining(f.selectedPlace) or 0) <= 0 then
@@ -897,7 +1368,6 @@ local function EnsureFrame()
       if f.empty and f.empty:IsShown() then
         f.empty:SetText(string.format("Wait %.1fs", rem))
       end
-      f.footer:SetText(string.format("who throttle — %.1fs", rem))
       if f.tryAgain then f.tryAgain:Hide() end
     elseif wasActive then
       f._whoCountdownActive = false
@@ -993,6 +1463,10 @@ local function EnsureFrame()
   f.headerLocation = col("Location", COLS.location)
   f.headerFrom = col("From", COLS.from)
   f.headerTo = col("To", COLS.to)
+  f.headerStatus = col("Addon", COLS.status)
+  f.headerReady = col("Ready", COLS.ready)
+  f.headerInvite = col("Invite", COLS.invite)
+  f.headerInvite:Hide()
   f.headerToGph:Hide()
   f.headerLocation:Hide()
   f.headerFrom:Hide()
@@ -1043,33 +1517,25 @@ local function EnsureFrame()
   me:Hide()
   f.me = me
 
-  local y = -4
-  local function addLabel(text)
+  me._layoutRows = {}
+  local function trackRow(kind, widgets)
+    me._layoutRows[#me._layoutRows + 1] = { kind = kind, widgets = widgets }
+  end
+
+  local function makeLabel(text)
     local fs = me:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    fs:SetPoint("TOPLEFT", me, "TOPLEFT", 0, y)
     fs:SetTextColor(COL.title[1], COL.title[2], COL.title[3])
     fs:SetText(text)
-    y = y - 22
+    return fs
   end
-  local function addOfferRow(label, checkField, priceField)
-    local cb = CreateFrame("CheckButton", nil, me, "UICheckButtonTemplate")
-    cb:SetPoint("TOPLEFT", me, "TOPLEFT", -4, y)
-    cb:SetSize(24, 24)
-    cb.text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    cb.text:SetPoint("LEFT", cb, "RIGHT", 2, 0)
-    cb.text:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
-    cb.text:SetText(label)
-    cb._field = checkField
-    cb:SetScript("OnClick", function(self)
-      Taxi.Self.Set(self._field, self:GetChecked() and true or false)
-    end)
 
+  local function makePriceEdit(priceField)
     local edit = CreateFrame("EditBox", nil, me, "InputBoxTemplate")
-    edit:SetSize(48, 18)
-    edit:SetPoint("LEFT", me, "TOPLEFT", 280, y - 12)
+    edit:SetSize(52, 18)
     edit:SetAutoFocus(false)
     edit:SetMaxLetters(8)
     edit:SetJustifyH("RIGHT")
+    edit:SetTextInsets(8, 10, 0, 0)
     edit._field = priceField
     edit:SetScript("OnEnterPressed", function(self)
       Taxi.Self.Set(self._field, silverEditToCopper(self:GetText()))
@@ -1083,28 +1549,88 @@ local function EnsureFrame()
     edit:SetScript("OnEditFocusLost", function(self)
       Taxi.Self.Set(self._field, silverEditToCopper(self:GetText()))
     end)
-
     local coin = me:CreateTexture(nil, "ARTWORK")
     coin:SetSize(14, 14)
-    coin:SetPoint("LEFT", edit, "RIGHT", 4, 0)
     coin:SetTexture("Interface\\MoneyFrame\\UI-SilverIcon")
-
-    y = y - 28
-    me["check_" .. checkField] = cb
+    edit._coin = coin
     me["price_" .. priceField] = edit
+    return edit
   end
 
-  addLabel("Offer your services")
-  addOfferRow("Offer summons (warlock)", "offerSummon", "summonPrice")
-  addOfferRow("Offer portals (mage)", "offerPortal", "portalPrice")
-  addOfferRow("Register as clicker", "offerClicker", "clickerMinPrice")
+  local function makeOfferRow(label, checkField, priceField)
+    local cb = createToggle(me, TOGGLE_W, TOGGLE_H)
+    cb.text = me:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    cb.text:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    cb.text:SetText(label)
+    cb._field = checkField
+    cb._onClick = function(self)
+      Taxi.Self.Set(self._field, self:GetChecked() and true or false)
+    end
+    local edit = priceField and makePriceEdit(priceField) or nil
+    me["check_" .. checkField] = cb
+    trackRow("offer", { toggle = cb, label = cb.text, edit = edit, coin = edit and edit._coin })
+    return cb
+  end
 
-  local meStatus = me:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  meStatus:SetPoint("TOPLEFT", me, "TOPLEFT", 4, y - 8)
-  meStatus:SetJustifyH("LEFT")
-  meStatus:SetWidth(540)
-  meStatus:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
-  me.status = meStatus
+  local function makeToggleRow(label, checkField)
+    local cb = createToggle(me, TOGGLE_W, TOGGLE_H)
+    cb.text = me:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    cb.text:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    cb.text:SetText(label)
+    cb._field = checkField
+    cb._onClick = function(self)
+      Taxi.Self.Set(self._field, self:GetChecked() and true or false)
+    end
+    me["check_" .. checkField] = cb
+    trackRow("toggle", { toggle = cb, label = cb.text })
+    return cb
+  end
+
+  local function makePriceRow(label, priceField)
+    local fs = me:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    fs:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    fs:SetText(label)
+    local edit = makePriceEdit(priceField)
+    trackRow("price", { label = fs, edit = edit, coin = edit._coin })
+  end
+
+  -- Order: sell price first, then clicker + dungeon, class service, rider tip.
+  local driverLabel = makeLabel("Driver Settings")
+  trackRow("section", { label = driverLabel })
+  makePriceRow("Summon/portal sell price", "sellPrice")
+  makeOfferRow("Register as clicker", "offerClicker", "clickerMinPrice")
+  makeToggleRow("Pause offers in dungeons", "pauseInDungeon")
+  makeOfferRow("Offer summons", "offerSummon")
+  makeOfferRow("Offer portals", "offerPortal")
+
+  me.portalCityChecks = {}
+  do
+    local portalLabel = me:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    portalLabel:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    portalLabel:SetText("Portal destinations")
+    me.portalCitiesLabel = portalLabel
+    trackRow("portalLabel", { label = portalLabel })
+    local cityWidgets = {}
+    for _, city in ipairs(Taxi.CAPITAL_ORDER or {}) do
+      local cb = createToggle(me, 28, 14)
+      cb.text = me:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      cb.text:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+      cb.text:SetText((city:gsub(" City$", "")))
+      cb._city = city
+      cb._onClick = function(self)
+        if Taxi.Self.SetPortalCity then
+          Taxi.Self.SetPortalCity(self._city, self:GetChecked() and true or false)
+        end
+      end
+      me.portalCityChecks[city] = cb
+      cityWidgets[#cityWidgets + 1] = { city = city, toggle = cb, label = cb.text }
+    end
+    trackRow("portalCities", { cities = cityWidgets })
+  end
+
+  local riderLabel = makeLabel("Rider Settings")
+  trackRow("section", { label = riderLabel })
+  makePriceRow("Tip / offer price", "tipPrice")
 
   local footer = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, 8)
@@ -1117,7 +1643,16 @@ local function EnsureFrame()
   hint:SetText("hover for message | click whisper | right-click /who")
   f.hint = hint
 
+  f._whoStatusAccum = 0
+  f:SetScript("OnUpdate", function(self, dt)
+    self._whoStatusAccum = (self._whoStatusAccum or 0) + dt
+    if self._whoStatusAccum < 0.05 then return end
+    self._whoStatusAccum = 0
+    updateWhoFooter(self)
+  end)
+
   UI.frame = f
+  updateWhoFooter(f)
   return f
 end
 
@@ -1125,21 +1660,8 @@ function UI.PaintTabs()
   local f = UI.frame
   if not f then return end
   for label, btn in pairs(f.tabs) do
-    local on = label == f.activeTab
-    local count = 0
-    -- Counts only — never build/sort full lists just for tab badges.
-    if label == "Dest" and f.selectedPlace then
-      count = Taxi.Registry.CountForDestination(f.selectedPlace)
-    elseif label == "Demand" then
-      count = Taxi.Registry.CountDemand()
-    elseif TAB_ROLE[label] then
-      count = Taxi.Registry.Count(TAB_ROLE[label]())
-    end
-    local text = label
-    if count > 0 then
-      text = string.format("%s (%d)", label, count)
-    end
-    btn.fs:SetText(text)
+    local on = label == f.mode and not f.settingsOpen
+    btn.fs:SetText(label)
     if on then
       btn.bg:SetColorTexture(COL.tabOnBg[1], COL.tabOnBg[2], COL.tabOnBg[3], 1)
       btn.fs:SetTextColor(COL.tabOn[1], COL.tabOn[2], COL.tabOn[3])
@@ -1150,6 +1672,328 @@ function UI.PaintTabs()
       btn.underline:Hide()
     end
   end
+  for id, btn in pairs(f.driveSubs or {}) do
+    local on = f.mode == "Drive" and f.driveSub == id and not f.settingsOpen
+    local label = btn.baseLabel or id
+    if btn.showCount and Taxi.Registry and Taxi.Registry.Count then
+      local role = driveSubRole(id)
+      if not role and id == "riders" then role = Taxi.ROLES.BUYER end
+      local n = role and Taxi.Registry.Count(role) or 0
+      label = string.format("%s %d", label, n)
+    end
+    btn.fs:SetText(label)
+    if on then
+      btn.bg:SetColorTexture(COL.tabOnBg[1], COL.tabOnBg[2], COL.tabOnBg[3], 1)
+      btn.fs:SetTextColor(COL.tabOn[1], COL.tabOn[2], COL.tabOn[3])
+      btn.underline:Show()
+    else
+      btn.bg:SetColorTexture(COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      btn.fs:SetTextColor(COL.tabOff[1], COL.tabOff[2], COL.tabOff[3])
+      btn.underline:Hide()
+    end
+  end
+  if f.gearBtn then
+    local on = f.settingsOpen and true or false
+    if on then
+      f.gearBtn.bg:SetColorTexture(COL.tabOnBg[1], COL.tabOnBg[2], COL.tabOnBg[3], 1)
+      f.gearBtn.underline:Show()
+    else
+      f.gearBtn.bg:SetColorTexture(COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      f.gearBtn.underline:Hide()
+    end
+  end
+end
+
+--- True when offering a Drive service (Broker can apply).
+local function driveShowsBroker(db)
+  if not db then return false end
+  if Taxi.Self.CanSummon and Taxi.Self.CanSummon() and db.offerSummon then return true end
+  if Taxi.Self.CanPortal and Taxi.Self.CanPortal() and db.offerPortal then return true end
+  local summoning = Taxi.Self.CanSummon and Taxi.Self.CanSummon() and db.offerSummon
+  if db.offerClicker and not summoning then return true end
+  return false
+end
+
+--- Single action mode: "findClickers" | "findWarlock" | "broker" | nil.
+--- Find takes priority over Broker when the party still needs people.
+local function driveActionMode(db)
+  if not db then return nil end
+  local summoning = Taxi.Self.CanSummon and Taxi.Self.CanSummon() and db.offerSummon
+  if summoning then
+    local need = Taxi.Util.ClickersNeeded and Taxi.Util.ClickersNeeded() or 0
+    if need > 0 then return "findClickers" end
+  elseif db.offerClicker then
+    local gaps = Taxi.Util.ClickerAssistGaps and Taxi.Util.ClickerAssistGaps() or {}
+    for i = 1, #gaps do
+      local g = gaps[i]
+      if g == "missing clicker" then return "findClickers" end
+      if g == "no warlock" or g == "warlock not nearby" or g == "warlock has Taxi" then
+        return "findWarlock"
+      end
+    end
+  end
+  if driveShowsBroker(db) then return "broker" end
+  return nil
+end
+
+local function paintDriveBtnCooldown(btn, baseLabel, extra)
+  if not btn then return end
+  local now = Taxi.Util.Now()
+  local readyAt = btn._readyAt
+  local rem = readyAt and (readyAt - now) or 0
+  if rem > 0 then
+    btn:Disable()
+    btn:SetText(string.format("%s (%d)", baseLabel, math.floor(rem)))
+  else
+    btn._readyAt = nil
+    btn:SetText(extra or baseLabel)
+    btn:Enable()
+  end
+end
+
+updateDriveStatus = function(f)
+  local bar = f and f.driveStatus
+  if not bar then return end
+  if f.mode ~= "Drive" or f.settingsOpen then
+    bar:Hide()
+    if f.driveSubBar then f.driveSubBar:Hide() end
+    return
+  end
+  bar:Show()
+  if f.driveSubBar then f.driveSubBar:Show() end
+
+  local zone = Taxi.Util.ZoneText() or "?"
+  local db = Taxi.Self.DB and Taxi.Self.DB()
+  local ready, reasons = false, {}
+  if Taxi.Self.DriveReadyStatus then
+    ready, reasons = Taxi.Self.DriveReadyStatus()
+  end
+  reasons = reasons or {}
+  -- Single status line; reason in grey via color escape (FontStrings are one color otherwise).
+  local dim = string.format(
+    "|cff%02x%02x%02x",
+    math.floor(COL.dim[1] * 255 + 0.5),
+    math.floor(COL.dim[2] * 255 + 0.5),
+    math.floor(COL.dim[3] * 255 + 0.5)
+  )
+
+  if ready then
+    bar.line:SetText("Status: Ready")
+    bar.line:SetTextColor(COL.ready[1], COL.ready[2], COL.ready[3])
+  else
+    local why = #reasons > 0 and table.concat(reasons, ", ") or nil
+    if why then
+      bar.line:SetText(string.format("Status: Not Ready %s(%s)|r", dim, why))
+    else
+      bar.line:SetText("Status: Not Ready")
+    end
+    bar.line:SetTextColor(COL.blocked[1], COL.blocked[2], COL.blocked[3])
+  end
+  bar.sub:SetText(zone)
+  bar.sub:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+
+  local mode = driveActionMode(db)
+  bar._driveAction = mode
+  local btn = bar.actionBtn
+  if not btn then return end
+  btn:SetShown(mode ~= nil)
+  if not mode then return end
+
+  if mode == "findWarlock" then
+    paintDriveBtnCooldown(btn, "Find warlock")
+  elseif mode == "findClickers" then
+    local n = #(Taxi.Registry.ListNearbyClickers(zone) or {})
+    local label = n > 0 and string.format("Find clickers (%d)", n) or "Find clickers"
+    paintDriveBtnCooldown(btn, "Find clickers", label)
+  else
+    -- Broker: always shown while offering; disabled until Ready.
+    paintDriveBtnCooldown(btn, "Broker")
+    if not ready and not (btn._readyAt and btn._readyAt > (Taxi.Util.Now() or 0)) then
+      btn:Disable()
+      btn:SetText("Broker")
+    end
+  end
+end
+
+local function startDriveActionCooldown(btn, label)
+  if not btn then return end
+  local cd = Taxi.FIND_CLICKERS_COOLDOWN or 15
+  btn._readyAt = (Taxi.Util.Now() or 0) + cd
+  btn._cdAccum = 0
+  btn:Disable()
+  btn:SetText(string.format("%s (%d)", label or "Broker", math.floor(cd)))
+end
+
+function UI.DriveStatusAction()
+  local f = UI.frame
+  local mode = f and f.driveStatus and f.driveStatus._driveAction
+  if mode == "findWarlock" then
+    UI.FindWarlock()
+  elseif mode == "findClickers" then
+    UI.InviteNearbyClickers()
+  elseif mode == "broker" then
+    UI.PostBroker()
+  end
+end
+
+local function postTradeAndYell(msg, yelledLabel)
+  local chanId, chanName = Taxi.Util.FindTradeServicesChannel()
+  if chanId then
+    Taxi.Util.SendOutboundChat(msg, "CHANNEL", chanId, chanName or "Trade (Services)")
+  elseif Taxi.Util.DebugMockActive and Taxi.Util.DebugMockActive() then
+    Taxi.Util.MockLog(string.format('sending "%s" to Trade (Services)', msg))
+  else
+    print("|cff66ccffTaxi:|r no Trade (Services) channel; yelled only.")
+  end
+  Taxi.Util.SendOutboundChat(msg, "YELL", nil, yelledLabel or "Yell")
+end
+
+function UI.PostBroker()
+  local f = UI.frame
+  local btn = f and f.driveStatus and f.driveStatus.actionBtn
+  if btn and btn._readyAt and (btn._readyAt - (Taxi.Util.Now() or 0)) > 0 then
+    return
+  end
+  local ready = Taxi.Self.DriveReadyStatus and select(1, Taxi.Self.DriveReadyStatus())
+  if not ready then
+    print("|cff66ccffTaxi:|r not ready to broker.")
+    return
+  end
+
+  local db = Taxi.Self.DB and Taxi.Self.DB()
+  local zone = Taxi.Util.ZoneText() or ""
+  local service, dests, price = "summon", zone, Taxi.ASSUMED_PRICE or 5000
+
+  if Taxi.Self.SellPrice then
+    price = Taxi.Self.SellPrice()
+  elseif db then
+    price = tonumber(db.sellPrice) or tonumber(db.summonPrice) or price
+  end
+
+  if Taxi.Self.CanSummon and Taxi.Self.CanSummon() and db and db.offerSummon then
+    service = "summon"
+    dests = zone
+  elseif Taxi.Self.CanPortal and Taxi.Self.CanPortal() and db and db.offerPortal then
+    service = "port"
+    dests = Taxi.Self.EnabledPortals and Taxi.Self.EnabledPortals() or {}
+  elseif db and db.offerClicker then
+    service = "summon"
+    dests = zone
+  else
+    print("|cff66ccffTaxi:|r nothing to broker.")
+    return
+  end
+
+  local msg = Taxi.Util.FormatBarkerAsk and Taxi.Util.FormatBarkerAsk(service, dests, price)
+  if not msg then
+    print("|cff66ccffTaxi:|r no destinations to broker.")
+    return
+  end
+
+  local chanId, chanName = Taxi.Util.FindTradeServicesChannel()
+  if chanId then
+    Taxi.Util.SendOutboundChat(msg, "CHANNEL", chanId, chanName or "Trade (Services)")
+    print(string.format("|cff66ccffTaxi:|r brokered on %s.", chanName or "Trade (Services)"))
+  elseif Taxi.Util.DebugMockActive and Taxi.Util.DebugMockActive() then
+    Taxi.Util.MockLog(string.format('sending "%s" to Trade (Services)', msg))
+  else
+    print("|cff66ccffTaxi:|r no Trade (Services) channel.")
+  end
+
+  startDriveActionCooldown(btn, "Broker")
+  if f then updateDriveStatus(f) end
+end
+
+-- Alias for older call sites.
+UI.PostBarker = UI.PostBroker
+
+function UI.FindWarlock()
+  local f = UI.frame
+  local btn = f and f.driveStatus and f.driveStatus.actionBtn
+  if btn and btn._readyAt and (btn._readyAt - (Taxi.Util.Now() or 0)) > 0 then
+    return
+  end
+  local zone = Taxi.Util.ZoneText() or ""
+  local msg = Taxi.Util.FormatWarlockNeedAsk and Taxi.Util.FormatWarlockNeedAsk(zone)
+    or "Need Warlock for summons."
+  postTradeAndYell(msg, "Yell")
+  print("|cff66ccffTaxi:|r asked Trade/Yell for a warlock.")
+  startDriveActionCooldown(btn, "Find warlock")
+  if f then updateDriveStatus(f) end
+end
+
+function UI.InviteNearbyClickers()
+  local f = UI.frame
+  local btn = f and f.driveStatus and f.driveStatus.actionBtn
+  if btn and btn._readyAt and (btn._readyAt - (Taxi.Util.Now() or 0)) > 0 then
+    return
+  end
+
+  local zone = Taxi.Util.ZoneText() or ""
+  local need = Taxi.Util.ClickersNeeded and Taxi.Util.ClickersNeeded() or 0
+  if need < 1 then
+    print("|cff66ccffTaxi:|r party already has enough for summons.")
+    startDriveActionCooldown(btn, "Find clickers")
+    if f then updateDriveStatus(f) end
+    return
+  end
+
+  local list = Taxi.Registry.ListNearbyClickers(zone) or {}
+  local inviteN = need
+  if inviteN > #list then inviteN = #list end
+
+  local tell = Taxi.Util.FormatClickerInviteTell(zone)
+  local invited = 0
+  for i = 1, inviteN do
+    local target = list[i]
+    if target and target.name then
+      Taxi.Util.InvitePlayer(target.name, tell)
+      invited = invited + 1
+      print(string.format("|cff66ccffTaxi:|r inviting clicker %s.", target.name))
+    end
+  end
+
+  local stillNeed = need - invited
+  if stillNeed > 0 then
+    local db = Taxi.Self.DB and Taxi.Self.DB()
+    local clickerPrice = db and tonumber(db.clickerMinPrice) or 1000
+    local summonPrice = Taxi.Self.SellPrice and Taxi.Self.SellPrice()
+      or (db and tonumber(db.sellPrice))
+      or (db and tonumber(db.summonPrice))
+      or (Taxi.ASSUMED_PRICE or 5000)
+    local toGph = Taxi.Registry.DemandToGph and Taxi.Registry.DemandToGph(zone) or 0
+    local est = Taxi.Util.ClickerShareGph(toGph, summonPrice, clickerPrice)
+    local msg = Taxi.Util.FormatClickerNeedAsk(clickerPrice, est, stillNeed)
+    postTradeAndYell(msg, "Yell")
+    if invited == 0 then
+      print("|cff66ccffTaxi:|r no nearby Taxi clickers — asked Trade/Yell.")
+    else
+      print(string.format("|cff66ccffTaxi:|r invited %d, asking for %d more.", invited, stillNeed))
+    end
+  end
+
+  startDriveActionCooldown(btn, "Find clickers")
+  if f then updateDriveStatus(f) end
+end
+
+local function inviteBuyerFromQueue(entry)
+  if not entry or not entry.name or entry.self then return end
+  local ready, service, reason = false, "summon", nil
+  if Taxi.Self.CanInviteBuyer then
+    ready, service, reason = Taxi.Self.CanInviteBuyer(entry)
+  end
+  if not ready then
+    print(string.format("|cff66ccffTaxi:|r cannot invite (%s).", reason or "not ready"))
+    return
+  end
+  service = service or "summon"
+  local db = Taxi.Self.DB and Taxi.Self.DB()
+  local price = Taxi.Self.SellPrice and Taxi.Self.SellPrice()
+    or (db and tonumber(db.sellPrice))
+    or (db and tonumber(db.summonPrice))
+    or nil
+  local tell = Taxi.Util.FormatBuyerInviteTell(entry, service, price)
+  Taxi.Util.InvitePlayer(entry.name, tell)
 end
 
 --- Shift-Right-click: selectable dump (addons cannot write the OS clipboard).
@@ -1283,11 +2127,16 @@ local function ensureRow(parent, index)
   row.location:Hide()
   noWrap(row.location)
 
-  -- Status glyph left of name: check / ? / x (Media/*.tga), tinted at paint time.
+  -- Addon + Ready glyphs (far right; headers label both on every tab).
   row.status = row:CreateTexture(nil, "ARTWORK")
   row.status:SetSize(14, 14)
   row.status:SetPoint("CENTER", row, "LEFT", COLS.status.x + COLS.status.w / 2, 0)
   row.status:Hide()
+
+  row.readyIcon = row:CreateTexture(nil, "ARTWORK")
+  row.readyIcon:SetSize(14, 14)
+  row.readyIcon:SetPoint("CENTER", row, "LEFT", COLS.ready.x + COLS.ready.w / 2, 0)
+  row.readyIcon:Hide()
 
   row.fromCol = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   row.fromCol:SetPoint("LEFT", row, "LEFT", COLS.from.x, 0)
@@ -1304,6 +2153,25 @@ local function ensureRow(parent, index)
   row.toCol:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
   row.toCol:Hide()
   noWrap(row.toCol)
+
+  row.inviteBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+  row.inviteBtn:SetSize(COLS.invite.w - 4, 18)
+  row.inviteBtn:SetPoint("LEFT", row, "LEFT", COLS.invite.x, 0)
+  row.inviteBtn:SetText("Invite")
+  row.inviteBtn:Hide()
+  row.inviteBtn:SetScript("OnClick", function(self)
+    local entry = self:GetParent() and self:GetParent().entry
+    if entry then inviteBuyerFromQueue(entry) end
+  end)
+  row.inviteBtn:SetScript("OnEnter", function(self)
+    local reason = self._disableReason
+    if reason and reason ~= "" then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(reason)
+      GameTooltip:Show()
+    end
+  end)
+  row.inviteBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   row:SetScript("OnEnter", function(self)
@@ -1322,7 +2190,7 @@ local function ensureRow(parent, index)
     local entry = self.entry
     if not entry or not entry.name or entry.demand then return end
     local shift = IsShiftKeyDown and IsShiftKeyDown()
-    if shift then
+    if shift and Taxi.Debug and Taxi.Debug.Active and Taxi.Debug.Active() then
       showParseDumpDialog(entry)
       return
     end
@@ -1337,6 +2205,7 @@ local function ensureRow(parent, index)
     if not entry or not entry.name or entry.demand or entry.self then return end
     local me = Taxi.Util.PlayerName()
     if me and entry.name:lower() == me:lower() then return end
+    -- Drive queue: row click whispers; Invite button sends tell + party invite.
     ChatFrame_OpenChat("/w " .. entry.name .. " ")
   end)
   row.index = index
@@ -1346,6 +2215,14 @@ end
 
 local function isAssumedPrice(entry)
   return entry.assumedPrice or entry.source == Taxi.SOURCES.PROSPECT
+end
+
+--- Dest lists soft-summon clickers as taxis: show assumed summon price, not clicker min.
+local function destListPrice(entry)
+  if entry and entry.role == Taxi.ROLES.CLICKER then
+    return Taxi.ASSUMED_PRICE or 5000, true
+  end
+  return entry and entry.price, isAssumedPrice(entry)
 end
 
 local function setPriceCell(fs, copper, assumed, tips, noCopper)
@@ -1369,7 +2246,7 @@ end
 
 local function fillList(f, list, emptyText, mode)
   local content = f.content
-  local buyersMode = mode == "buyers"
+  local buyersMode = mode == "buyers" or mode == "queue"
   local demandMode = mode == "demand"
   local portalsMode = mode == "portals"
   local rateLimited = type(emptyText) == "string"
@@ -1387,7 +2264,31 @@ local function fillList(f, list, emptyText, mode)
     end
     row.name:SetText(nameLabel)
 
-    paintStatus(row.status, entryStatus(entry, mode))
+    local paintMode = mode
+    if mode == "queue" then
+      paintMode = "buyers"
+    end
+    paintStatus(row.status, entryAddonKind(entry, paintMode))
+    paintStatus(row.readyIcon, entryAvailableKind(entry, paintMode) or entryReadyKind(entry, paintMode))
+
+    if row.inviteBtn then
+      if mode == "queue" then
+        row.inviteBtn:Show()
+        local ready, _, reason = false, nil, "not ready"
+        if Taxi.Self and Taxi.Self.CanInviteBuyer then
+          ready, _, reason = Taxi.Self.CanInviteBuyer(entry)
+        end
+        row.inviteBtn._disableReason = ready and nil or (reason or "not ready")
+        if ready then
+          row.inviteBtn:Enable()
+        else
+          row.inviteBtn:Disable()
+        end
+      else
+        row.inviteBtn:Hide()
+        row.inviteBtn._disableReason = nil
+      end
+    end
 
     if demandMode then
       setPriceCell(row.price, entry.fromGph, false, nil, true)
@@ -1416,8 +2317,30 @@ local function fillList(f, list, emptyText, mode)
       row.location:SetText(locationLabel(entry))
       row.toCol:Show()
       row.toCol:SetText(Taxi.Destinations.FormatPortals(entry.portals) or "-")
+    elseif mode == "dest" then
+      local price, assumed = destListPrice(entry)
+      setPriceCell(row.price, price, assumed, entry.tips)
+      row.fromCol:Hide()
+      row.toCol:Hide()
+      row.toGph:Hide()
+      row.location:Show()
+      row.location:ClearAllPoints()
+      row.location:SetPoint("LEFT", row, "LEFT", COLS.location.x, 0)
+      row.location:SetWidth(COLS.location.w)
+      row.location:SetText(locationLabel(entry))
+    elseif mode == "summons" then
+      setPriceCell(row.price, entry.price, isAssumedPrice(entry), entry.tips)
+      row.fromCol:Hide()
+      row.toGph:Hide()
+      row.location:Show()
+      row.location:ClearAllPoints()
+      row.location:SetPoint("LEFT", row, "LEFT", COLS.from.x, 0)
+      row.location:SetWidth(COLS.from.w)
+      row.location:SetText(locationLabel(entry))
+      row.toCol:Show()
+      row.toCol:SetText(Taxi.Util.EntrySummonDest(entry) or "-")
     else
-      -- Dest / Summons / Clickers: Name, Price, Location
+      -- Clickers: Name, Price, Location
       setPriceCell(row.price, entry.price, isAssumedPrice(entry), entry.tips)
       row.fromCol:Hide()
       row.toCol:Hide()
@@ -1430,7 +2353,9 @@ local function fillList(f, list, emptyText, mode)
     end
   end
   for i = #list + 1, #content.rows do
-    content.rows[i]:Hide()
+    local hidden = content.rows[i]
+    hidden:Hide()
+    if hidden.inviteBtn then hidden.inviteBtn:Hide() end
   end
   content:SetHeight(math.max(1, #list * ROW_H))
 
@@ -1445,7 +2370,7 @@ local function fillList(f, list, emptyText, mode)
     f.empty:Hide()
     if f.tryAgain then f.tryAgain:Hide() end
   end
-  f.footer:SetText(string.format("%d listed", #list))
+  updateWhoFooter(f)
 end
 
 updateRefreshBtn = function(f)
@@ -1468,9 +2393,20 @@ updateRefreshBtn = function(f)
 end
 
 local function updateListHeaders(f, mode)
-  local buyers = mode == "buyers"
+  local buyers = mode == "buyers" or mode == "queue"
+  local queue = mode == "queue"
   local demand = mode == "demand"
   local portals = mode == "portals"
+  local summons = mode == "summons"
+  if f.headerStatus then f.headerStatus:SetShown(showsAddonColumn(mode)) end
+  if f.headerReady then
+    local showRight = (not queue) and (showsReadyColumn(mode) or showsAvailableColumn(mode))
+    f.headerReady:SetShown(showRight)
+    if showRight then
+      f.headerReady:SetText(showsAvailableColumn(mode) and "Available" or "Ready")
+    end
+  end
+  if f.headerInvite then f.headerInvite:SetShown(queue) end
   if f.headerName then
     f.headerName:SetText(demand and "Location" or "Name")
     f.headerName:Show()
@@ -1484,10 +2420,9 @@ local function updateListHeaders(f, mode)
     f.headerPrice:Show()
   end
   if f.headerToGph then f.headerToGph:SetShown(demand) end
-  -- Location on Dest + Summons/Portals/Clickers (not Buyers/Demand).
-  -- Portals shares From/To geometry: Location | Destinations.
+  -- Location on Dest + Warlocks/Mages/Clickers (not Buyers/Queue/Demand).
   if f.headerLocation then
-    if portals then
+    if portals or summons then
       f.headerLocation:ClearAllPoints()
       f.headerLocation:SetPoint("LEFT", f.headers, "LEFT", COLS.from.x, 0)
       f.headerLocation:SetWidth(COLS.from.w)
@@ -1506,6 +2441,9 @@ local function updateListHeaders(f, mode)
     if portals then
       f.headerTo:SetText("Destinations")
       f.headerTo:Show()
+    elseif summons then
+      f.headerTo:SetText("Summoning to")
+      f.headerTo:Show()
     elseif buyers then
       f.headerTo:SetText("To")
       f.headerTo:Show()
@@ -1515,16 +2453,37 @@ local function updateListHeaders(f, mode)
   end
 end
 
+--- Prefer summoner/porter over clicker when the same player appears twice.
+local function destRoleRank(entry)
+  if not entry then return 9 end
+  if entry.role == Taxi.ROLES.WARLOCK then return 1 end
+  if entry.role == Taxi.ROLES.MAGE then return 2 end
+  if entry.role == Taxi.ROLES.CLICKER then return 3 end
+  return 9
+end
+
 --- Known registry taxis first, then /who potentials (deduped by name).
+--- Warlock+clicker for the same name → keep the warlock.
 local function mergeDestEntries(confirmed, prospects)
   local out = {}
-  local seen = {}
+  local byName = {}
   for _, group in ipairs({ confirmed or {}, prospects or {} }) do
     for _, entry in ipairs(group) do
       local k = (entry.name or ""):lower()
-      if k ~= "" and not seen[k] then
-        seen[k] = true
-        out[#out + 1] = entry
+      if k ~= "" then
+        local prev = byName[k]
+        if not prev then
+          byName[k] = entry
+          out[#out + 1] = entry
+        elseif destRoleRank(entry) < destRoleRank(prev) then
+          byName[k] = entry
+          for i = 1, #out do
+            if out[i] == prev then
+              out[i] = entry
+              break
+            end
+          end
+        end
       end
     end
   end
@@ -1550,17 +2509,33 @@ local function sortDestList(list, place)
   -- Precompute geo/rank keys once. Comparing inside table.sort re-ran
   -- SamePlace/SameZone/Resolve (fuzzy Search) O(n log n) times and lagged Dest.
   -- Mages: geo is vs the player (same city first); locks: vs the Dest search.
+  -- Locks/clickers: crow-flies flight-hub distance breaks ties (Ratchet before Org).
   local here = Taxi.Util.ZoneText()
+  local flight = Taxi.FlightPaths
   for i = 1, #list do
     local e = list[i]
     e._locScore = Taxi.Destinations.DestLocationScore(e, place, here)
     e._destRank = destRank(e)
+    e._flightDist = math.huge
+    if e.role ~= Taxi.ROLES.MAGE and flight and flight.DestHubDistance then
+      local loc = Taxi.Util.EntryLocation(e) or e.zone or e.from
+      local d = flight.DestHubDistance(loc, place)
+      if d then e._flightDist = d end
+    end
     -- Tips sort as 0 copper (cheapest) on Dest.
-    e._sortPrice = e.tips and 0 or (tonumber(e.price) or math.huge)
+    -- Soft-summon clickers sort by assumed fare, not clicker min price.
+    if e.tips then
+      e._sortPrice = 0
+    elseif e.role == Taxi.ROLES.CLICKER then
+      e._sortPrice = Taxi.ASSUMED_PRICE or 5000
+    else
+      e._sortPrice = tonumber(e.price) or math.huge
+    end
   end
   table.sort(list, function(a, b)
     if a._locScore ~= b._locScore then return a._locScore < b._locScore end
     if a._destRank ~= b._destRank then return a._destRank < b._destRank end
+    if a._flightDist ~= b._flightDist then return a._flightDist < b._flightDist end
     if a._sortPrice ~= b._sortPrice then return a._sortPrice < b._sortPrice end
     return (a.name or "") < (b.name or "")
   end)
@@ -1579,6 +2554,47 @@ local function destList(place)
   return list, scanning == true, awaiting == true, rateLimited == true, #confirmed, #prospects
 end
 
+--- Best Dest-row seller showing Ready (addon ready or known chat seller).
+local function findReadyDestSeller(place)
+  if not place then return nil end
+  local list = destList(place)
+  local me = Taxi.Util.PlayerName()
+  local meLower = me and me:lower() or nil
+  for i = 1, #list do
+    local entry = list[i]
+    if entry and entry.name and not entry.self and not entry.demand
+        and entryReadyKind(entry, "dest") == "ready" then
+      if not meLower or entry.name:lower() ~= meLower then
+        return entry
+      end
+    end
+  end
+  return nil
+end
+
+--- Whisper a ready seller, or post WTB on Trade (Services) when none are ready.
+whisperReadyDestSeller = function(place)
+  if not place or not place.name then return end
+  local seller = findReadyDestSeller(place)
+  if seller then
+    local msg = Taxi.Util.FormatDestRequestTell(seller, place.name)
+    if not msg or msg == "" then return end
+    Taxi.Util.RequestInviteFrom(seller.name)
+    Taxi.Util.SendOutboundChat(msg, "WHISPER", seller.name, seller.name)
+    return
+  end
+  local msg = Taxi.Util.FormatDestTradeAsk(place.name)
+  if not msg or msg == "" then return end
+  local chanId, chanName = Taxi.Util.FindTradeServicesChannel()
+  if not chanId then
+    if Taxi.Util.DebugMockActive() then
+      Taxi.Util.MockLog(string.format('sending "%s" to Trade (Services)', msg))
+    end
+    return
+  end
+  Taxi.Util.SendOutboundChat(msg, "CHANNEL", chanId, chanName or "Trade (Services)")
+end
+
 local function prospectEmptyText(scanning, awaiting, rateLimited, remaining)
   if rateLimited then
     if remaining and remaining > 0 then
@@ -1590,37 +2606,14 @@ local function prospectEmptyText(scanning, awaiting, rateLimited, remaining)
   return "no taxis"
 end
 
-local function destFooter(list, confirmedN, prospectN, scanning, awaiting, rateLimited, remaining)
-  confirmedN = confirmedN or 0
-  prospectN = prospectN or 0
-  if rateLimited then
-    if remaining and remaining > 0 then
-      return string.format("who throttle — %.1fs", remaining)
-    end
-    return "who throttle — tap Refresh"
+updateWhoFooter = function(f)
+  f = f or UI.frame
+  if not f or not f.footer then return end
+  if Taxi.Prospects and Taxi.Prospects.WhoReadyStatusText then
+    f.footer:SetText(Taxi.Prospects.WhoReadyStatusText())
+  else
+    f.footer:SetText("/who ready")
   end
-  if scanning or awaiting then
-    if confirmedN > 0 and prospectN > 0 then
-      return string.format("%d known, %d potential — scanning...", confirmedN, prospectN)
-    end
-    if confirmedN > 0 then
-      return string.format("%d known — scanning...", confirmedN)
-    end
-    if prospectN > 0 then
-      return string.format("%d potential — scanning...", prospectN)
-    end
-    return "scanning..."
-  end
-  if confirmedN > 0 and prospectN > 0 then
-    return string.format("%d known, %d potential", confirmedN, prospectN)
-  end
-  if prospectN > 0 then
-    return string.format("%d potential", prospectN)
-  end
-  if #list > 0 then
-    return string.format("%d listed", #list)
-  end
-  return "0 listed"
 end
 
 local function fillDestList(f, list, scanning, awaiting, rateLimited, confirmedN, prospectN)
@@ -1634,7 +2627,7 @@ local function fillDestList(f, list, scanning, awaiting, rateLimited, confirmedN
   end
   updateDestCta(f)
   fillList(f, list, emptyText, "dest")
-  f.footer:SetText(destFooter(list, confirmedN, prospectN, scanning, awaiting, rateLimited, remaining))
+  updateWhoFooter(f)
   updateRefreshBtn(f)
   -- Countdown lives on Refresh; Try again only after the wait ends.
   if f.tryAgain then
@@ -1665,7 +2658,7 @@ end
 function UI.RefreshProspects(placeName)
   if not UI.frame or not UI.frame:IsShown() then return end
   local f = UI.frame
-  if f.activeTab ~= "Dest" or not f.selectedPlace then return end
+  if not isRideMode(f) or f.settingsOpen or not f.selectedPlace then return end
   if placeName and f.selectedPlace.name ~= placeName then return end
   updateRefreshBtn(f)
   updateListHeaders(f, "dest")
@@ -1685,7 +2678,7 @@ end
 function UI.RefreshListOnly()
   if not UI.frame or not UI.frame:IsShown() then return end
   local f = UI.frame
-  if f.activeTab ~= "Dest" then return end
+  if not isRideMode(f) or f.settingsOpen then return end
   if not f.selectedPlace and f.search then
     local typed = f.search:GetText() or ""
     if typed ~= "" then
@@ -1716,44 +2709,170 @@ function UI.UpdateVersionLabel(frame)
   end
 end
 
+local function layoutSettingsPanel(me)
+  if not me or not me._layoutRows then return end
+  local canSummon = Taxi.Self.CanSummon and Taxi.Self.CanSummon()
+  local canPortal = Taxi.Self.CanPortal and Taxi.Self.CanPortal()
+  local factionCities = {}
+  if Taxi.Util.FactionCapitals then
+    for _, name in ipairs(Taxi.Util.FactionCapitals()) do
+      factionCities[name] = true
+    end
+  end
+
+  local y = -4
+  local PRICE_X = 280
+  local function placeToggle(cb, label, yy)
+    cb:ClearAllPoints()
+    cb:SetPoint("TOPLEFT", me, "TOPLEFT", 0, yy - 3)
+    cb:Show()
+    if label then
+      label:ClearAllPoints()
+      label:SetPoint("LEFT", cb, "RIGHT", 8, 0)
+      label:Show()
+    end
+  end
+  local function placeEdit(edit, coin, yy)
+    if not edit then return end
+    edit:ClearAllPoints()
+    edit:SetPoint("LEFT", me, "TOPLEFT", PRICE_X, yy - 12)
+    edit:Show()
+    if coin then
+      coin:ClearAllPoints()
+      coin:SetPoint("LEFT", edit, "RIGHT", 4, 0)
+      coin:Show()
+    end
+  end
+  local function hideAll(w)
+    for _, v in pairs(w) do
+      if v and v.Hide then v:Hide() end
+    end
+  end
+
+  for _, row in ipairs(me._layoutRows) do
+    local w = row.widgets
+    if row.kind == "section" then
+      w.label:ClearAllPoints()
+      w.label:SetPoint("TOPLEFT", me, "TOPLEFT", 0, y)
+      w.label:Show()
+      y = y - 22
+    elseif row.kind == "offer" then
+      local show = true
+      if w.toggle._field == "offerSummon" then show = canSummon end
+      if w.toggle._field == "offerPortal" then show = canPortal end
+      if show then
+        placeToggle(w.toggle, w.label, y)
+        placeEdit(w.edit, w.coin, y)
+        y = y - 28
+      else
+        hideAll(w)
+        if w.toggle then w.toggle:Hide() end
+        if w.label then w.label:Hide() end
+        if w.edit then w.edit:Hide() end
+        if w.coin then w.coin:Hide() end
+      end
+    elseif row.kind == "toggle" then
+      placeToggle(w.toggle, w.label, y)
+      y = y - 28
+    elseif row.kind == "price" then
+      w.label:ClearAllPoints()
+      w.label:SetPoint("TOPLEFT", me, "TOPLEFT", 4, y - 4)
+      w.label:Show()
+      placeEdit(w.edit, w.coin, y)
+      y = y - 28
+    elseif row.kind == "portalLabel" then
+      if canPortal then
+        w.label:ClearAllPoints()
+        w.label:SetPoint("TOPLEFT", me, "TOPLEFT", 20, y)
+        w.label:Show()
+        y = y - 18
+      else
+        w.label:Hide()
+      end
+    elseif row.kind == "portalCities" then
+      if canPortal then
+        local colN = 0
+        local rowY = y
+        for _, city in ipairs(w.cities) do
+          local allowed = factionCities[city.city]
+          if allowed then
+            local cx = (colN % 3) * 180
+            local cy = rowY - math.floor(colN / 3) * 24
+            city.toggle:ClearAllPoints()
+            city.toggle:SetPoint("TOPLEFT", me, "TOPLEFT", 20 + cx, cy - 2)
+            city.toggle:Show()
+            city.label:ClearAllPoints()
+            city.label:SetPoint("LEFT", city.toggle, "RIGHT", 6, 0)
+            city.label:Show()
+            colN = colN + 1
+          else
+            city.toggle:Hide()
+            city.label:Hide()
+          end
+        end
+        y = rowY - math.ceil(math.max(colN, 1) / 3) * 24 - 4
+      else
+        for _, city in ipairs(w.cities) do
+          city.toggle:Hide()
+          city.label:Hide()
+        end
+      end
+    end
+  end
+end
+
+local function syncSettingsPanel(f)
+  local db = Taxi.Self.DB()
+  local function syncCheck(field)
+    local cb = f.me["check_" .. field]
+    if not cb then return end
+    cb:SetChecked(db[field] and true or false, true)
+  end
+  syncCheck("offerSummon")
+  syncCheck("offerPortal")
+  syncCheck("offerClicker")
+  syncCheck("pauseInDungeon")
+  if f.me.price_sellPrice then
+    f.me.price_sellPrice:SetText(copperToSilverEdit(db.sellPrice))
+  end
+  if f.me.price_clickerMinPrice then
+    f.me.price_clickerMinPrice:SetText(copperToSilverEdit(db.clickerMinPrice))
+  end
+  if f.me.price_tipPrice then
+    f.me.price_tipPrice:SetText(copperToSilverEdit(db.tipPrice))
+  end
+
+  local cities = db.portalCities or {}
+  for city, cb in pairs(f.me.portalCityChecks or {}) do
+    cb:SetChecked(cities[city] ~= false, true)
+  end
+
+  layoutSettingsPanel(f.me)
+end
+
 function UI.Refresh()
   if not UI.frame or not UI.frame:IsShown() then return end
   dirtyScheduled = false
   local f = UI.frame
-  local tab = f.activeTab
+  if not f.mode then
+    local mode, sub = loadSavedMode()
+    f.mode = mode
+    f.driveSub = sub
+  end
   UI.PaintTabs()
   UI.UpdateVersionLabel(f)
 
-  if tab == "Settings" then
+  if f.settingsOpen then
     f.panel:Hide()
     f.searchBar:Hide()
     if f.requestBar then f.requestBar:Hide() end
+    if f.driveStatus then f.driveStatus:Hide() end
+    if f.driveSubBar then f.driveSubBar:Hide() end
     HideSuggestions(f)
     f.me:Show()
     f.hint:Hide()
-    local db = Taxi.Self.DB()
-    local function syncCheck(field)
-      local cb = f.me["check_" .. field]
-      if not cb then return end
-      cb:SetChecked(db[field] and true or false)
-    end
-    syncCheck("offerSummon")
-    syncCheck("offerPortal")
-    syncCheck("offerClicker")
-    f.me.price_summonPrice:SetText(copperToSilverEdit(db.summonPrice))
-    f.me.price_portalPrice:SetText(copperToSilverEdit(db.portalPrice))
-    f.me.price_clickerMinPrice:SetText(copperToSilverEdit(db.clickerMinPrice))
-    local snap = Taxi.Self.Snapshot()
-    f.me.status:SetText(string.format(
-      "%s  (%s)\nSoul shards: %d    Portal runes: %d    Party in zone: %d    Channel: %s",
-      snap.name or "?",
-      snap.class or "?",
-      Taxi.Util.SoulShards(),
-      Taxi.Util.PortalRunes(),
-      Taxi.Util.PartySameZoneCount(),
-      Taxi.Comms.channelId and ("#" .. Taxi.Comms.channelId) or "joining..."
-    ))
-    f.footer:SetText("saved per character")
+    syncSettingsPanel(f)
+    updateWhoFooter(f)
     return
   end
 
@@ -1761,7 +2880,9 @@ function UI.Refresh()
   f.panel:Show()
   f.hint:Show()
 
-  if tab == "Dest" then
+  if isRideMode(f) then
+    if f.driveStatus then f.driveStatus:Hide() end
+    if f.driveSubBar then f.driveSubBar:Hide() end
     local destTop = -72 - REQUEST_BAR_H - 4 - 28 - 4
     f.requestBar:Show()
     f.searchBar:Show()
@@ -1782,7 +2903,7 @@ function UI.Refresh()
     if not f.selectedPlace then
       fillList(f, {}, "search a city, region, or dungeon", "dest")
       if f.tryAgain then f.tryAgain:Hide() end
-      f.footer:SetText("")
+      updateWhoFooter(f)
       return
     end
     local list, scanning, awaiting, rateLimited, confirmedN, prospectN = destList(f.selectedPlace)
@@ -1790,40 +2911,55 @@ function UI.Refresh()
     return
   end
 
+  -- Drive mode
   f.searchBar:Hide()
   if f.requestBar then f.requestBar:Hide() end
   HideSuggestions(f)
+  updateDriveStatus(f)
+  local driveTop = -72 - DRIVE_STATUS_H - 2 - DRIVE_SUB_H - 4
   f.panel:ClearAllPoints()
-  f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -72)
+  f.panel:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, driveTop)
   f.panel:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 28)
 
-  if tab == "Demand" then
+  local sub = f.driveSub or "queue"
+  if sub == "demand" then
     updateListHeaders(f, "demand")
     fillList(f, Taxi.Registry.ListDemand(), "no demand yet", "demand")
+    f.hint:SetText("demand by place · gold/hr")
     return
   end
 
-  local role = TAB_ROLE[tab] and TAB_ROLE[tab]()
-  local mode = ({
-    Buyers = "buyers",
-    Summons = "summons",
-    Portals = "portals",
-    Clickers = "clickers",
-  })[tab]
-  updateListHeaders(f, mode)
-  local list
-  if tab == "Summons" and Taxi.Registry.ListSummons then
-    list = Taxi.Registry.ListSummons()
-  else
-    list = Taxi.Registry.List(role)
+  local role = driveSubRole(sub)
+  local listMode = driveSubListMode(sub)
+  if role and listMode then
+    updateListHeaders(f, listMode)
+    local list = Taxi.Registry.ListOnTheRoad(role) or {}
+    local empty = sub == "warlocks" and "no warlocks yet"
+      or sub == "mages" and "no mages yet"
+      or "no clickers yet"
+    fillList(f, list, empty, listMode)
+    f.hint:SetText("hover for message | click whisper | right-click /who")
+    return
   end
-  fillList(f, list, tab == "Buyers" and "no buyers" or "no taxis", mode)
+
+  if sub == "riders" then
+    updateListHeaders(f, "buyers")
+    fillList(f, Taxi.Registry.List(Taxi.ROLES.BUYER) or {}, "no riders yet", "buyers")
+    f.hint:SetText("hover for message | click whisper | right-click /who")
+    return
+  end
+
+  -- Queue (default): matching riders for invite
+  updateListHeaders(f, "queue")
+  local buyers = Taxi.Registry.ListMatchingBuyers(driverMatchCtx())
+  fillList(f, buyers, "no matching riders nearby", "queue")
+  f.hint:SetText("Invite sends tell + party invite · click row to whisper · right-click /who")
 end
 
 function UI.RefreshDemand()
   if not UI.frame or not UI.frame:IsShown() then return end
   local f = UI.frame
-  if f.activeTab ~= "Demand" then return end
+  if f.mode ~= "Drive" or f.driveSub ~= "demand" or f.settingsOpen then return end
   updateListHeaders(f, "demand")
   fillList(f, Taxi.Registry.ListDemand(), "no demand yet", "demand")
 end
@@ -1838,9 +2974,620 @@ function UI.Toggle()
   end
 end
 
+--- Re-open TaxiFrame after reload/login if it was open when last hidden/saved.
+function UI.RestoreIfOpen()
+  local db = Taxi.Self and Taxi.Self.DB and Taxi.Self.DB()
+  if not db or not db.uiOpen then return end
+  UI.Open()
+end
+
 function UI.Open(tab)
   local f = EnsureFrame()
-  if tab then f.activeTab = tab end
+  if tab then
+    -- Map legacy tab names onto Ride/Drive (+ settings / subviews).
+    if tab == "Dest" or tab == "Ride" then
+      f.mode = "Ride"
+      f.settingsOpen = false
+    elseif tab == "Drive" then
+      f.mode = "Drive"
+      f.settingsOpen = false
+    elseif tab == "Settings" then
+      f.settingsOpen = true
+    elseif tab == "Demand" then
+      f.mode = "Drive"
+      f.driveSub = "demand"
+      f.settingsOpen = false
+    elseif tab == "Queue" then
+      f.mode = "Drive"
+      f.driveSub = "queue"
+      f.settingsOpen = false
+    elseif tab == "Buyers" or tab == "Riders" or tab == "riders" then
+      f.mode = "Drive"
+      f.driveSub = "riders"
+      f.settingsOpen = false
+    elseif tab == "Summons" or tab == "Warlocks" or tab == "warlocks"
+        or tab == "road" or tab == "Drivers" then
+      f.mode = "Drive"
+      f.driveSub = "warlocks"
+      f.settingsOpen = false
+    elseif tab == "Portals" or tab == "Mages" or tab == "mages" then
+      f.mode = "Drive"
+      f.driveSub = "mages"
+      f.settingsOpen = false
+    elseif tab == "Clickers" or tab == "clickers" then
+      f.mode = "Drive"
+      f.driveSub = "clickers"
+      f.settingsOpen = false
+    end
+    persistMode(f)
+  end
   f:Show()
   UI.Refresh()
+end
+
+--- /taxi debug — local-only class/level/mats/party overrides; mutes addon channel.
+local debugFrame
+local function paintDebug(f)
+  if not f or not Taxi.Debug or not Taxi.Debug.Active() then return end
+  local d = Taxi.Debug.Get()
+  local class = d.class or "?"
+  local faction = d.faction or "?"
+  for _, btn in ipairs(f.classBtns or {}) do
+    local on = btn.classFile == class
+    btn:SetNormalFontObject(on and "GameFontHighlight" or "GameFontDisable")
+    if btn.bg then
+      local c = on and COL.tabOnBg or COL.tabOffBg
+      btn.bg:SetColorTexture(c[1], c[2], c[3], 1)
+    end
+  end
+  for _, btn in ipairs(f.factionBtns or {}) do
+    local on = btn.faction == faction
+    btn:SetNormalFontObject(on and "GameFontHighlight" or "GameFontDisable")
+    if btn.bg then
+      local c = on and COL.tabOnBg or COL.tabOffBg
+      btn.bg:SetColorTexture(c[1], c[2], c[3], 1)
+    end
+  end
+  if f.levelEdit and not f.levelEdit:HasFocus() then
+    f.levelEdit:SetText(tostring(d.level or ""))
+  end
+  if f.matsCheck then f.matsCheck:SetChecked(d.hasMats and true or false) end
+  if f.partyCheck then f.partyCheck:SetChecked(d.hasParty and true or false) end
+  if f.fullCheck then f.fullCheck:SetChecked(d.partyFull and true or false) end
+  if f.updateCheck then f.updateCheck:SetChecked(d.updateAvailable and true or false) end
+  if f.economyRow then
+    local can = Taxi.Util.CanDetectReagentEconomy and Taxi.Util.CanDetectReagentEconomy()
+    f.economyRow:SetShown(can and true or false)
+    if can and f.economyCheck then
+      f.economyCheck:SetChecked(d.reagentEconomy and true or false)
+    end
+  end
+  local snap = Taxi.Self and Taxi.Self.Snapshot and Taxi.Self.Snapshot()
+  local ready = false
+  if snap and snap.roles then
+    for _, r in ipairs(snap.roles) do
+      if r.ready then ready = true; break end
+    end
+  end
+  if f.status then
+    local economyBit = ""
+    if Taxi.Util.CanDetectReagentEconomy and Taxi.Util.CanDetectReagentEconomy() then
+      economyBit = string.format("  reagentEconomy=%s", d.reagentEconomy and "yes" or "no")
+    end
+    f.status:SetText(string.format(
+      "Local preview — channel MUTED\nclass=%s  faction=%s  level=%s  mats=%s  party=%d%s  ready=%s  update=%s%s",
+      class,
+      faction,
+      tostring(d.level or "?"),
+      d.hasMats and "yes" or "no",
+      Taxi.Util.PartySameZoneCount(),
+      d.partyFull and " (full)" or "",
+      ready and "yes" or "no",
+      (Taxi.Util.UpdateAvailable and Taxi.Util.UpdateAvailable()) and "yes" or "no",
+      economyBit
+    ))
+  end
+end
+
+local whoCmdFrame
+local function showWhoCmdDialog(cmd, titleText)
+  if type(cmd) ~= "string" or cmd == "" then return end
+  if not whoCmdFrame then
+    local f = CreateFrame("Frame", "TaxiWhoCmdDump", UIParent)
+    f:SetSize(420, 120)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    solid(f, COL.bg[1], COL.bg[2], COL.bg[3], COL.bg[4])
+    border(f, 1)
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -10)
+    title:SetTextColor(COL.title[1], COL.title[2], COL.title[3])
+    f.title = title
+    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+    hint:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    hint:SetText("Select text and Ctrl+C to copy")
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -2)
+    close:SetScript("OnClick", function() f:Hide() end)
+    local edit = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+    edit:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + 4, -48)
+    edit:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -48)
+    edit:SetHeight(24)
+    edit:SetAutoFocus(true)
+    edit:SetScript("OnEscapePressed", function(self) self:ClearFocus(); f:Hide() end)
+    f.edit = edit
+    whoCmdFrame = f
+  end
+  whoCmdFrame.title:SetText(titleText or "/who command")
+  whoCmdFrame.edit:SetText(cmd)
+  whoCmdFrame.edit:HighlightText()
+  whoCmdFrame.edit:SetFocus()
+  whoCmdFrame:Show()
+  whoCmdFrame:Raise()
+end
+
+local function whoLogSummary(row)
+  if not row then return "?" end
+  local kind = row.kind or "?"
+  if kind == "send" then
+    return string.format("SEND  %s", row.filter or row.cmd or "")
+  end
+  if kind == "results" then
+    local gap = row.successGap and string.format("  +%.2fs", row.successGap) or ""
+    return string.format("RESULT  %d hit(s)%s%s", row.n or 0, gap, row.place and ("  " .. row.place) or "")
+  end
+  if kind == "rateLimited" then
+    return string.format("RATE LIMITED  %.1fs%s", row.wait or 0, row.place and ("  " .. row.place) or "")
+  end
+  if kind == "deferred" then
+    return string.format("DEFER  %.1fs  %s", row.wait or 0, row.filter or "")
+  end
+  return kind
+end
+
+local function whoSuccessStatsText()
+  local stats = Taxi.Debug and Taxi.Debug.WhoSuccessStats and Taxi.Debug.WhoSuccessStats()
+  if not stats or not stats.minGap then
+    return "Min success gap: —  (right-click who, then spam another)"
+  end
+  return string.format(
+    "Min success gap: %.2fs  ·  last %.2fs  ·  %d sample%s",
+    stats.minGap,
+    stats.lastGap or stats.minGap,
+    stats.gaps or 0,
+    (stats.gaps or 0) == 1 and "" or "s"
+  )
+end
+
+local function paintDebugWho(f)
+  if not f or not f.whoRows then return end
+  if f.whoStats then
+    f.whoStats:SetText(whoSuccessStatsText())
+    if Taxi.Debug and Taxi.Debug.WhoSuccessStats then
+      local stats = Taxi.Debug.WhoSuccessStats()
+      if stats and stats.minGap then
+        f.whoStats:SetTextColor(COL.ready[1], COL.ready[2], COL.ready[3])
+      else
+        f.whoStats:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+      end
+    end
+  end
+  local log = Taxi.Debug and Taxi.Debug.WhoLog and Taxi.Debug.WhoLog() or {}
+  local n = #log
+  f.whoEmpty:SetShown(n == 0)
+  for i, rowBtn in ipairs(f.whoRows) do
+    local entry = log[n - i + 1] -- newest first
+    if entry then
+      rowBtn:Show()
+      rowBtn.entry = entry
+      rowBtn.fs:SetText(whoLogSummary(entry))
+      if entry.kind == "rateLimited" then
+        rowBtn.fs:SetTextColor(COL.blocked[1], COL.blocked[2], COL.blocked[3])
+      elseif entry.kind == "deferred" then
+        rowBtn.fs:SetTextColor(COL.wait[1], COL.wait[2], COL.wait[3])
+      elseif entry.kind == "results" then
+        rowBtn.fs:SetTextColor(COL.ready[1], COL.ready[2], COL.ready[3])
+      else
+        rowBtn.fs:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+      end
+    else
+      rowBtn:Hide()
+      rowBtn.entry = nil
+    end
+  end
+  local height = math.max(1, math.min(n, #f.whoRows)) * 20
+  f.whoContent:SetHeight(height)
+end
+
+local function setDebugTab(f, tab)
+  f.debugTab = tab
+  if f.youPanel then f.youPanel:SetShown(tab == "you") end
+  if f.whoPanel then f.whoPanel:SetShown(tab == "who") end
+  for id, btn in pairs(f.debugTabs or {}) do
+    local on = id == tab
+    if on then
+      btn.bg:SetColorTexture(COL.tabOnBg[1], COL.tabOnBg[2], COL.tabOnBg[3], 1)
+      btn.fs:SetTextColor(COL.tabOn[1], COL.tabOn[2], COL.tabOn[3])
+    else
+      btn.bg:SetColorTexture(COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      btn.fs:SetTextColor(COL.tabOff[1], COL.tabOff[2], COL.tabOff[3])
+    end
+  end
+  if tab == "you" then
+    paintDebug(f)
+  else
+    paintDebugWho(f)
+  end
+end
+
+function UI.RefreshDebug()
+  if debugFrame and debugFrame:IsShown() then
+    if debugFrame.debugTab == "who" then
+      paintDebugWho(debugFrame)
+    else
+      paintDebug(debugFrame)
+    end
+  end
+end
+
+function UI.RefreshDebugWho()
+  if debugFrame and debugFrame:IsShown() and debugFrame.debugTab == "who" then
+    paintDebugWho(debugFrame)
+  end
+end
+
+function UI.OpenDebug()
+  if not Taxi.Debug then return end
+  if not debugFrame then
+    local f = CreateFrame("Frame", "TaxiDebugFrame", UIParent)
+    f:SetSize(420, 540)
+    f:SetPoint("CENTER", UIParent, "CENTER", 80, 40)
+    f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:SetScript("OnHide", function()
+      if Taxi.Debug and Taxi.Debug.Active() then
+        Taxi.Debug.Exit()
+      end
+    end)
+    f:SetScript("OnShow", function()
+      if Taxi.Debug and not Taxi.Debug.Active() then
+        Taxi.Debug.Enter()
+      end
+      setDebugTab(f, f.debugTab or "you")
+    end)
+    solid(f, COL.bg[1], COL.bg[2], COL.bg[3], COL.bg[4])
+    border(f, 1)
+
+    local DEBUG_TITLE_H = 48
+    local titleBar = CreateFrame("Frame", nil, f)
+    titleBar:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+    titleBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, 0)
+    titleBar:SetHeight(DEBUG_TITLE_H)
+    titleBar:EnableMouse(true)
+    titleBar:RegisterForDrag("LeftButton")
+    titleBar:SetScript("OnDragStart", function() f:StartMoving() end)
+    titleBar:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
+    solid(titleBar, 0.08, 0.09, 0.11, 1)
+
+    local title = titleBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", titleBar, "TOPLEFT", PAD, -8)
+    title:SetPoint("RIGHT", titleBar, "RIGHT", -36, 0)
+    title:SetJustifyH("LEFT")
+    title:SetTextColor(COL.title[1], COL.title[2], COL.title[3])
+    title:SetText("Taxi Cab debug")
+
+    local hint = titleBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+    hint:SetPoint("RIGHT", titleBar, "RIGHT", -36, 0)
+    hint:SetJustifyH("LEFT")
+    hint:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    hint:SetText("Local only — channel muted. Close to exit.")
+
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -2, -6)
+    close:SetScript("OnClick", function() f:Hide() end)
+
+    local tabBar = CreateFrame("Frame", nil, f)
+    tabBar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -(DEBUG_TITLE_H + 6))
+    tabBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -(DEBUG_TITLE_H + 6))
+    tabBar:SetHeight(22)
+    f.debugTabs = {}
+    for i, info in ipairs({ { id = "you", label = "You" }, { id = "who", label = "Who" } }) do
+      local btn = CreateFrame("Button", nil, tabBar)
+      btn:SetSize(72, 22)
+      btn:SetPoint("LEFT", tabBar, "LEFT", (i - 1) * 76, 0)
+      btn.bg = solid(btn, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      btn.fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+      btn.fs:SetPoint("CENTER")
+      btn.fs:SetText(info.label)
+      btn:SetScript("OnClick", function() setDebugTab(f, info.id) end)
+      f.debugTabs[info.id] = btn
+    end
+
+    local panelTop = DEBUG_TITLE_H + 6 + 22 + 6 -- title + gap + tabs + gap
+    local you = CreateFrame("Frame", nil, f)
+    you:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -panelTop)
+    you:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 8)
+    f.youPanel = you
+
+    local y = -4
+    local classLabel = you:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    classLabel:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    classLabel:SetTextColor(COL.header[1], COL.header[2], COL.header[3])
+    classLabel:SetText("Class")
+    y = y - 20
+
+    f.classBtns = {}
+    local classes = {
+      { "Warlock", "WARLOCK" },
+      { "Mage", "MAGE" },
+      { "Warrior", "WARRIOR" },
+    }
+    local x = PAD
+    for _, row in ipairs(classes) do
+      local btn = CreateFrame("Button", nil, you)
+      btn:SetSize(90, 22)
+      btn:SetPoint("TOPLEFT", you, "TOPLEFT", x, y)
+      btn.bg = solid(btn, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      btn:SetNormalFontObject("GameFontDisable")
+      btn:SetText(row[1])
+      btn.classFile = row[2]
+      btn:SetScript("OnClick", function(self)
+        Taxi.Debug.SetClass(self.classFile)
+      end)
+      f.classBtns[#f.classBtns + 1] = btn
+      x = x + 96
+    end
+    y = y - 28
+
+    local factionLabel = you:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    factionLabel:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    factionLabel:SetTextColor(COL.header[1], COL.header[2], COL.header[3])
+    factionLabel:SetText("Faction")
+    y = y - 20
+
+    f.factionBtns = {}
+    local factions = { "Horde", "Alliance" }
+    x = PAD
+    for _, name in ipairs(factions) do
+      local btn = CreateFrame("Button", nil, you)
+      btn:SetSize(90, 22)
+      btn:SetPoint("TOPLEFT", you, "TOPLEFT", x, y)
+      btn.bg = solid(btn, COL.tabOffBg[1], COL.tabOffBg[2], COL.tabOffBg[3], 1)
+      btn:SetNormalFontObject("GameFontDisable")
+      btn:SetText(name)
+      btn.faction = name
+      btn:SetScript("OnClick", function(self)
+        Taxi.Debug.SetFaction(self.faction)
+      end)
+      f.factionBtns[#f.factionBtns + 1] = btn
+      x = x + 96
+    end
+    y = y - 28
+
+    local levelLabel = you:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    levelLabel:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    levelLabel:SetTextColor(COL.header[1], COL.header[2], COL.header[3])
+    levelLabel:SetText("Level")
+
+    local levelEdit = CreateFrame("EditBox", "TaxiDebugLevel", you, "InputBoxTemplate")
+    levelEdit:SetSize(50, 20)
+    levelEdit:SetPoint("LEFT", levelLabel, "RIGHT", 12, 0)
+    levelEdit:SetAutoFocus(false)
+    levelEdit:SetMaxLetters(2)
+    levelEdit:SetNumeric(true)
+    levelEdit:SetScript("OnEnterPressed", function(self)
+      Taxi.Debug.SetLevel(self:GetText())
+      self:ClearFocus()
+    end)
+    levelEdit:SetScript("OnEditFocusLost", function(self)
+      Taxi.Debug.SetLevel(self:GetText())
+    end)
+    f.levelEdit = levelEdit
+    y = y - 26
+
+    local function addCheck(label, onClick)
+      local cb = CreateFrame("CheckButton", nil, you, "UICheckButtonTemplate")
+      cb:SetPoint("TOPLEFT", you, "TOPLEFT", PAD - 4, y)
+      cb:SetScript("OnClick", function(self)
+        onClick(self:GetChecked())
+      end)
+      local fs = you:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+      fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+      fs:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+      fs:SetText(label)
+      y = y - 24
+      return cb
+    end
+
+    f.matsCheck = addCheck("Has mats (shard / portal rune)", function(on)
+      Taxi.Debug.SetHasMats(on)
+    end)
+    f.partyCheck = addCheck("Has party (3 in zone / soft-summon)", function(on)
+      Taxi.Debug.SetHasParty(on)
+    end)
+    f.fullCheck = addCheck("Party full (5/5)", function(on)
+      Taxi.Debug.SetPartyFull(on)
+    end)
+    f.updateCheck = addCheck("Update available (title badge)", function(on)
+      Taxi.Debug.SetUpdateAvailable(on)
+    end)
+
+    local economyRow = CreateFrame("Frame", nil, you)
+    economyRow:SetPoint("TOPLEFT", you, "TOPLEFT", PAD - 4, y)
+    economyRow:SetSize(340, 24)
+    local economy = CreateFrame("CheckButton", nil, economyRow, "UICheckButtonTemplate")
+    economy:SetPoint("LEFT", economyRow, "LEFT", 0, 0)
+    economy:SetScript("OnClick", function(self)
+      Taxi.Debug.SetReagentEconomy(self:GetChecked())
+    end)
+    local economyLabel = economyRow:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    economyLabel:SetPoint("LEFT", economy, "RIGHT", 2, 0)
+    economyLabel:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    economyLabel:SetText("Reagent Economy (Legacy)")
+    f.economyRow = economyRow
+    f.economyCheck = economy
+    y = y - 28
+
+    local fixLabel = you:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    fixLabel:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    fixLabel:SetTextColor(COL.header[1], COL.header[2], COL.header[3])
+    fixLabel:SetText("Add other players (local fixtures)")
+    y = y - 20
+
+    local function addFixtureBtn(label, kind, w)
+      local btn = CreateFrame("Button", nil, you, "UIPanelButtonTemplate")
+      btn:SetSize(w or 170, 22)
+      btn:SetText(label)
+      btn:SetScript("OnClick", function()
+        Taxi.Debug.AddClickerScenario(kind)
+      end)
+      return btn
+    end
+
+    local b1 = addFixtureBtn("Clicker solo", "solo", 170)
+    b1:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    local b2 = addFixtureBtn("Clicker in my party", "inMyParty", 170)
+    b2:SetPoint("LEFT", b1, "RIGHT", 8, 0)
+    y = y - 26
+    local b3 = addFixtureBtn("Clicker+lock (mats)", "withLockMats", 170)
+    b3:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    local b4 = addFixtureBtn("Clicker+lock (no mats)", "withLockNoMats", 170)
+    b4:SetPoint("LEFT", b3, "RIGHT", 8, 0)
+    y = y - 28
+
+    local clearBtn = CreateFrame("Button", nil, you, "UIPanelButtonTemplate")
+    clearBtn:SetSize(120, 22)
+    clearBtn:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    clearBtn:SetText("Clear fixtures")
+    clearBtn:SetScript("OnClick", function()
+      Taxi.Debug.ClearFixtures()
+    end)
+    y = y - 32
+
+    local status = you:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    status:SetPoint("TOPLEFT", you, "TOPLEFT", PAD, y)
+    status:SetPoint("RIGHT", you, "RIGHT", -PAD, 0)
+    status:SetJustifyH("LEFT")
+    status:SetTextColor(COL.body[1], COL.body[2], COL.body[3])
+    f.status = status
+
+    -- Who log tab
+    local who = CreateFrame("Frame", nil, f)
+    who:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -panelTop)
+    who:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 8)
+    who:Hide()
+    f.whoPanel = who
+
+    local whoStats = who:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    whoStats:SetPoint("TOPLEFT", who, "TOPLEFT", PAD, -4)
+    whoStats:SetPoint("RIGHT", who, "RIGHT", -100, 0)
+    whoStats:SetJustifyH("LEFT")
+    whoStats:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    whoStats:SetText(whoSuccessStatsText())
+    f.whoStats = whoStats
+
+    local whoHint = who:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    whoHint:SetPoint("TOPLEFT", whoStats, "BOTTOMLEFT", 0, -2)
+    whoHint:SetPoint("RIGHT", who, "RIGHT", -PAD, 0)
+    whoHint:SetJustifyH("LEFT")
+    whoHint:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    whoHint:SetText("Hover for details · click to copy · RESULT +gap = time since last success")
+
+    local clearWho = CreateFrame("Button", nil, who, "UIPanelButtonTemplate")
+    clearWho:SetSize(90, 20)
+    clearWho:SetPoint("TOPRIGHT", who, "TOPRIGHT", -PAD, -2)
+    clearWho:SetText("Clear")
+    clearWho:SetScript("OnClick", function()
+      if Taxi.Debug and Taxi.Debug.ClearWhoLog then Taxi.Debug.ClearWhoLog() end
+    end)
+
+    local scroll = CreateFrame("ScrollFrame", "TaxiDebugWhoScroll", who, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", who, "TOPLEFT", PAD, -42)
+    scroll:SetPoint("BOTTOMRIGHT", who, "BOTTOMRIGHT", -32, 8)
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(360, 20)
+    scroll:SetScrollChild(content)
+    f.whoContent = content
+    f.whoRows = {}
+    for i = 1, 40 do
+      local row = CreateFrame("Button", nil, content)
+      row:SetSize(360, 20)
+      row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * 20)
+      row.fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.fs:SetPoint("LEFT", row, "LEFT", 2, 0)
+      row.fs:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+      row.fs:SetJustifyH("LEFT")
+      noWrap(row.fs)
+      row:SetScript("OnEnter", function(self)
+        if not self.entry then return end
+        local e = self.entry
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine(e.kind or "who", COL.title[1], COL.title[2], COL.title[3])
+        if e.place then GameTooltip:AddDoubleLine("Place", e.place, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3]) end
+        if e.cmd then GameTooltip:AddLine(e.cmd, COL.accent[1], COL.accent[2], COL.accent[3], true) end
+        if e.wait then GameTooltip:AddDoubleLine("Wait", string.format("%.1fs", e.wait), 1, 1, 1, COL.wait[1], COL.wait[2], COL.wait[3]) end
+        if e.successGap then
+          GameTooltip:AddDoubleLine("Since last success", string.format("%.2fs", e.successGap), 1, 1, 1, COL.ready[1], COL.ready[2], COL.ready[3])
+        end
+        if e.note then GameTooltip:AddLine(e.note, COL.dim[1], COL.dim[2], COL.dim[3], true) end
+        if e.results and #e.results > 0 then
+          GameTooltip:AddLine(" ")
+          GameTooltip:AddLine("Results", COL.header[1], COL.header[2], COL.header[3])
+          for j = 1, math.min(12, #e.results) do
+            local r = e.results[j]
+            GameTooltip:AddLine(
+              string.format("%s  %s  L%d  %s", r.name or "?", r.class or "?", r.level or 0, r.zone or "-"),
+              COL.body[1], COL.body[2], COL.body[3]
+            )
+          end
+          if #e.results > 12 then
+            GameTooltip:AddLine(string.format("… +%d more", #e.results - 12), COL.dim[1], COL.dim[2], COL.dim[3])
+          end
+        elseif e.kind == "results" then
+          GameTooltip:AddLine("No hits", COL.dim[1], COL.dim[2], COL.dim[3])
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Click to copy /who command", COL.dim[1], COL.dim[2], COL.dim[3])
+        GameTooltip:Show()
+      end)
+      row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      row:SetScript("OnClick", function(self)
+        if self.entry and self.entry.cmd then
+          showWhoCmdDialog(self.entry.cmd, "Who command")
+        end
+      end)
+      row:Hide()
+      f.whoRows[i] = row
+    end
+
+    local whoEmpty = who:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    whoEmpty:SetPoint("CENTER", scroll, "CENTER", 0, 0)
+    whoEmpty:SetTextColor(COL.empty[1], COL.empty[2], COL.empty[3])
+    whoEmpty:SetText("no /who activity yet")
+    f.whoEmpty = whoEmpty
+
+    f.debugTab = "you"
+    tinsert(UISpecialFrames, "TaxiDebugFrame")
+    debugFrame = f
+  end
+
+  if not Taxi.Debug.Active() then
+    Taxi.Debug.Enter()
+  end
+  UI.Open()
+  debugFrame:Show()
+  debugFrame:Raise()
+  setDebugTab(debugFrame, debugFrame.debugTab or "you")
+  if Taxi.UI.Refresh then Taxi.UI.Refresh() end
 end

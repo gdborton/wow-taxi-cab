@@ -145,6 +145,27 @@ do
     from = "Orgrimmar",
   }, tb, "Undercity"), 2)
 
+  -- Soft-summon clicker location: settlement matches parent-zone Dest via SameZone.
+  local barrens = Taxi.Destinations.FindByName("The Barrens")
+  eq(
+    "clicker at XR matches Barrens Dest",
+    Taxi.Destinations.EntryMatches({
+      role = Taxi.ROLES.CLICKER,
+      from = "The Crossroads",
+      zone = "The Crossroads",
+    }, barrens),
+    true
+  )
+  eq(
+    "clicker VoS matches Org Dest",
+    Taxi.Destinations.EntryMatches({
+      role = Taxi.ROLES.CLICKER,
+      from = "Valley of Strength",
+      zone = "Valley of Strength",
+    }, org),
+    true
+  )
+
   eq("FormatPortals nil", Taxi.Destinations.FormatPortals(nil), nil)
   eq("FormatPortals empty", Taxi.Destinations.FormatPortals({}), nil)
   eq(
@@ -166,6 +187,66 @@ do
     "FormatPortals partial",
     Taxi.Destinations.FormatPortals({ "Orgrimmar", "Undercity" }),
     "Orgrimmar / Undercity"
+  )
+end
+
+-- Dest Request whisper: tip price only for tips sellers; else listed fare.
+do
+  eq("chat money 50s", Taxi.Util.FormatChatMoney(5000), "50s")
+  eq("chat money 1g", Taxi.Util.FormatChatMoney(10000), "1g")
+  eq("chat money 1g50s", Taxi.Util.FormatChatMoney(15000), "1g50s")
+  eq("tip default 30s", Taxi.Util.TipPriceCopper(), 3000)
+  eq(
+    "dest tell summon listed",
+    Taxi.Util.FormatDestRequestTell({
+      role = Taxi.ROLES.WARLOCK,
+      price = 2000,
+    }, "uc"),
+    "inv for summon to Undercity 20s - Taxi Cab addon"
+  )
+  eq(
+    "dest tell port listed",
+    Taxi.Util.FormatDestRequestTell({
+      role = Taxi.ROLES.MAGE,
+      price = 5000,
+    }, "Orgrimmar"),
+    "inv for port to Orgrimmar 50s - Taxi Cab addon"
+  )
+  eq(
+    "dest tell tips uses tip price",
+    Taxi.Util.FormatDestRequestTell({
+      role = Taxi.ROLES.MAGE,
+      tips = true,
+      price = 0,
+    }, "Thunder Bluff"),
+    "inv for port to Thunder Bluff 30s - Taxi Cab addon"
+  )
+  eq(
+    "dest tell tips custom tip",
+    Taxi.Util.FormatDestRequestTell({
+      role = Taxi.ROLES.MAGE,
+      tips = true,
+      price = 0,
+    }, "Thunder Bluff", 5500),
+    "inv for port to Thunder Bluff 55s - Taxi Cab addon"
+  )
+  eq(
+    "dest tell clicker assumed",
+    Taxi.Util.FormatDestRequestTell({
+      role = Taxi.ROLES.CLICKER,
+      price = 100,
+    }, "Undercity"),
+    "inv for summon to Undercity 50s - Taxi Cab addon"
+  )
+  eq(
+    "dest trade ask",
+    Taxi.Util.FormatDestTradeAsk("Orgrimmar"),
+    "WTB port/summon Orgrimmar 50s - Taxi Cab addon"
+  )
+  eq(
+    "dest trade ask uc",
+    Taxi.Util.FormatDestTradeAsk("uc", 5000),
+    "WTB port/summon Undercity 50s - Taxi Cab addon"
   )
 end
 

@@ -7,6 +7,8 @@ local Prospects = {
   pending = nil, -- { placeName, queries, index, collected, started, waiting, gotUpdate, awaitingHardware, hwReadyAt }
   whoUiSuppressed = false,
   suppressedFrames = nil, -- frames we UnregisterEvent'd
+  manualWho = nil, -- true while a right-click name /who is in flight
+  manualWhoName = nil, -- player queried; used for offline ("0 players total")
 }
 Taxi.Prospects = Prospects
 
@@ -14,6 +16,36 @@ Taxi.Prospects = Prospects
 
 local function now()
   return Taxi.Util.Now()
+end
+
+local function whoMinInterval()
+  return tonumber(Taxi.WHO_MIN_INTERVAL) or 7.5
+end
+
+local function whoResultTimeout()
+  return tonumber(Taxi.WHO_RESULT_TIMEOUT) or 0.5
+end
+
+--- Seconds until the next SendWho is allowed (1 per WHO_MIN_INTERVAL).
+function Prospects.GlobalWhoCooldownRemaining()
+  local last = Prospects.lastWhoSendAt or 0
+  if last <= 0 then return 0 end
+  return math.max(0, last + whoMinInterval() - now())
+end
+
+--- Footer label: "/who ready" or "/who ready in 1.5s".
+function Prospects.WhoReadyStatusText()
+  local rem = Prospects.GlobalWhoCooldownRemaining()
+  if rem <= 0 then
+    return "/who ready"
+  end
+  return string.format("/who ready in %.1fs", rem)
+end
+
+local function logWho(rec)
+  if Taxi.Debug and Taxi.Debug.Active and Taxi.Debug.Active() and Taxi.Debug.LogWho then
+    Taxi.Debug.LogWho(rec)
+  end
 end
 
 local function readable(value, expect)
@@ -153,10 +185,49 @@ local function setWhoToUi(enabled)
   end
 end
 
-local function sendWho(filter)
+-- True while our sendWho wrapper is inside C_FriendList.SendWho / SendWho (skip hook dup).
+local ownWhoSend = false
+
+local function recordWhoSend(filter, note)
+  Prospects.lastWhoSendAt = now()
+  local p = Prospects.pending
+  local filterStr = type(filter) == "string" and filter or tostring(filter or "")
+  logWho({
+    kind = "send",
+    filter = filterStr,
+    place = p and not Prospects.manualWho and p.placeName or nil,
+    note = note,
+  })
+end
+
+local function ensureWhoSendHook()
+  if Prospects._sendWhoHooked then return end
+  if type(hooksecurefunc) ~= "function" then return end
+  Prospects._sendWhoHooked = true
+  local function onExternalSend(filter)
+    if ownWhoSend then return end
+    recordWhoSend(filter, "chat/other")
+  end
+  if C_FriendList and C_FriendList.SendWho then
+    hooksecurefunc(C_FriendList, "SendWho", onExternalSend)
+  elseif SendWho then
+    hooksecurefunc("SendWho", onExternalSend)
+  end
+end
+
+--- Install SendWho hook so chat /who appears on the debug Who tab.
+function Prospects.EnsureWhoSendHook()
+  ensureWhoSendHook()
+end
+
+local function sendWho(filter, note)
+  ensureWhoSendHook()
   suppressWhoUI()
   -- Route to WHO_LIST_UPDATE / GetWhoInfo; UI open is blocked by suppress hooks.
   setWhoToUi(true)
+
+  ownWhoSend = true
+  recordWhoSend(filter, note or (Prospects.manualWho and "name" or "dest"))
 
   -- Do not pcall: blocked hardware calls still spam BugGrabber as ADDON_ACTION_BLOCKED.
   if C_FriendList and C_FriendList.SendWho then
@@ -167,14 +238,17 @@ local function sendWho(filter)
     else
       C_FriendList.SendWho(filter)
     end
+    ownWhoSend = false
     hideWhoPanels()
     return true
   end
   if SendWho then
     SendWho(filter)
+    ownWhoSend = false
     hideWhoPanels()
     return true
   end
+  ownWhoSend = false
   return false
 end
 
@@ -280,6 +354,32 @@ local function readWhoEntry(i)
   end
 end
 
+--- Snapshot current who list into the debug Who tab (chat / name / list updates).
+local function logWhoListSnapshot(note, filter, place)
+  local n = whoCount()
+  local batch = {}
+  local limit = math.min(n, 25)
+  for i = 1, limit do
+    local name, level, area, classFile = readWhoEntry(i)
+    if name then
+      batch[#batch + 1] = {
+        name = name,
+        level = level,
+        class = classFile,
+        zone = area,
+      }
+    end
+  end
+  logWho({
+    kind = "results",
+    place = place,
+    filter = filter,
+    results = batch,
+    n = n,
+    note = note or string.format("%d on who list", n),
+  })
+end
+
 --- placeName = Dest search target (e.g. The Crossroads). query.zone may be the
 --- parent who filter (The Barrens); Location must use the who row's real area.
 local function readWhoResults(query, placeName)
@@ -307,6 +407,11 @@ local function readWhoResults(query, placeName)
       if type(where) ~= "string" or where == "" then
         where = query.zone
       end
+      -- Who prospects: summoning-to = where they stand (no message dest).
+      local summonTo = where
+      if query.role ~= Taxi.ROLES.WARLOCK then
+        summonTo = destName
+      end
       out[#out + 1] = {
         name = name,
         role = query.role,
@@ -318,7 +423,7 @@ local function readWhoResults(query, placeName)
         assumedPrice = true,
         zone = where,
         from = where,
-        dest = destName,
+        dest = summonTo,
         portals = query.portals,
         channel = "who",
         raw = string.format(
@@ -408,10 +513,14 @@ local function advancePending(p)
   end
   -- Show hits from this query immediately (do not wait for Refresh / full scan).
   publishCollected(p, true)
-  -- Further SendWho calls need a real click/key (#hwevent).
+  -- Further SendWho calls need a real click/key (#hwevent), and respect WHO_MIN_INTERVAL.
+  -- Restore Blizzard /who UI so typed /who works while we wait for the next click.
+  restoreWhoUI()
+  setWhoToUi(false)
   ensureWorldResumeHook()
   p.awaitingHardware = true
-  p.hwReadyAt = now()
+  local cool = Prospects.GlobalWhoCooldownRemaining()
+  p.hwReadyAt = now() + math.max(0, cool)
 end
 
 function Prospects.ConsumeWhoResults()
@@ -422,22 +531,15 @@ function Prospects.ConsumeWhoResults()
 
   local elapsed = now() - (p.started or 0)
   local n = whoCount()
+  local timeout = whoResultTimeout()
 
-  -- Wait for a real WHO_LIST_UPDATE (or timeout) before accepting empty.
-  if n == 0 then
-    if not p.gotUpdate and elapsed < 3.0 then
-      return false
-    end
-    if p.gotUpdate and elapsed < 0.4 then
-      -- Empty update can precede the filled one.
-      return false
-    end
-    if elapsed < 3.0 and not p.gotUpdate then
-      return false
-    end
+  -- Wait briefly for WHO_LIST_UPDATE; after timeout assume empty / no response.
+  if n == 0 and elapsed < timeout then
+    return false
   end
 
   local rows = readWhoResults(q, p.placeName)
+  local batch = {}
   for _, row in ipairs(rows) do
     local dup = false
     for _, existing in ipairs(p.collected) do
@@ -448,8 +550,23 @@ function Prospects.ConsumeWhoResults()
     end
     if not dup then
       p.collected[#p.collected + 1] = row
+      batch[#batch + 1] = {
+        name = row.name,
+        level = row.level,
+        class = row.class,
+        zone = row.zone or row.from,
+        role = row.role,
+      }
     end
   end
+  logWho({
+    kind = "results",
+    place = p.placeName,
+    filter = p.lastFilter,
+    results = batch,
+    n = #batch,
+    note = string.format("%d hit(s) this query", #batch),
+  })
   hideWhoPanels()
   advancePending(p)
   return true
@@ -466,39 +583,71 @@ function Prospects.SendCurrent()
     finishScan(p.placeName, p.collected)
     return
   end
+  local filter = Prospects.BuildWhoFilter(q.class, q.zone, q.minLevel)
+  local cool = Prospects.GlobalWhoCooldownRemaining()
+  if cool > 0 then
+    p.awaitingHardware = true
+    p.waiting = false
+    p.hwReadyAt = now() + cool
+    p.lastFilter = filter
+    restoreWhoUI()
+    setWhoToUi(false)
+    logWho({
+      kind = "deferred",
+      place = p.placeName,
+      filter = filter,
+      wait = cool,
+      note = string.format("1 per %.1fs — wait %.1fs", whoMinInterval(), cool),
+    })
+    -- Surface countdown on Dest Refresh without aborting the scan.
+    local cached = Prospects.cache[p.placeName]
+    if cached then
+      cached.rateLimited = true
+      cached.rateLimitedUntil = p.hwReadyAt
+      cached.scanning = true
+    end
+    notifyUI(p.placeName)
+    ensureWorldResumeHook()
+    return
+  end
   p.awaitingHardware = false
   p.started = now()
   p.waiting = true
   p.gotUpdate = false
-  sendWho(Prospects.BuildWhoFilter(q.class, q.zone, q.minLevel))
+  p.lastFilter = filter
+  -- Clear soft spacing mark once we actually send.
+  local cached = Prospects.cache[p.placeName]
+  if cached then
+    cached.rateLimited = false
+    cached.rateLimitedUntil = nil
+  end
+  sendWho(filter, string.format("%s %s+", tostring(q.class or "?"), tostring(q.minLevel or 1)))
   hideWhoPanels()
 
   -- Polling only reads results; it never calls SendWho.
   if C_Timer and C_Timer.After then
+    local timeout = whoResultTimeout()
     local function tick()
       if Prospects.pending ~= p or not p.waiting then return end
       if Prospects.ConsumeWhoResults() then return end
-      if (now() - p.started) >= 4.0 then
-        local rows = readWhoResults(q, p.placeName)
-        for _, row in ipairs(rows) do
-          local dup = false
-          for _, existing in ipairs(p.collected) do
-            if existing.name:lower() == row.name:lower() and existing.role == row.role then
-              dup = true
-              break
-            end
-          end
-          if not dup then
-            p.collected[#p.collected + 1] = row
-          end
-        end
+      if (now() - p.started) >= timeout then
+        -- ConsumeWhoResults accepts empty after timeout; call once more.
+        if Prospects.ConsumeWhoResults() then return end
+        logWho({
+          kind = "results",
+          place = p.placeName,
+          filter = p.lastFilter,
+          results = {},
+          n = 0,
+          note = "no response (timeout)",
+        })
         hideWhoPanels()
         advancePending(p)
         return
       end
-      C_Timer.After(0.2, tick)
+      C_Timer.After(0.05, tick)
     end
-    C_Timer.After(0.2, tick)
+    C_Timer.After(0.05, tick)
   end
 end
 
@@ -559,25 +708,71 @@ function Prospects.WhoPlayer(name)
   end
 
   Prospects.manualWho = true
+  Prospects.manualWhoName = name
   return sendWho(string.format('n-"%s"', name))
+end
+
+local function finishManualWhoOffline()
+  local whoName = Prospects.manualWhoName
+  Prospects.manualWho = nil
+  Prospects.manualWhoName = nil
+  if whoName and Taxi.Registry and Taxi.Registry.MarkOffline then
+    Taxi.Registry.MarkOffline(whoName)
+  end
+  restoreWhoUI()
+  setWhoToUi(false)
 end
 
 function Prospects.OnWhoListUpdate()
   if Prospects.manualWho then
-    Prospects.manualWho = nil
     hideWhoPanels()
+    if whoCount() <= 0 then
+      -- Offline (or left world): empty list often arrives before "0 players total".
+      logWhoListSnapshot("name who empty", string.format('n-"%s"', tostring(Prospects.manualWhoName or "")), nil)
+      finishManualWhoOffline()
+      return
+    end
+    local whoName = Prospects.manualWhoName
+    Prospects.manualWho = nil
+    Prospects.manualWhoName = nil
+    logWhoListSnapshot(
+      "name who",
+      whoName and string.format('n-"%s"', whoName) or nil,
+      nil
+    )
     -- Update buyers/sellers from this name lookup; do not feed Dest scan.
     Prospects.ApplyWhoListToBuyers()
+    restoreWhoUI()
+    setWhoToUi(false)
     return
   end
   local p = Prospects.pending
   if p and p.waiting then
     p.gotUpdate = true
+    -- Only suppress the who window for Dest scans we started.
+    if Prospects.whoUiSuppressed then
+      hideWhoPanels()
+    end
+    Prospects.ConsumeWhoResults()
+    Prospects.ApplyWhoListToBuyers()
+    return
   end
-  hideWhoPanels()
-  Prospects.ConsumeWhoResults()
-  -- Manual /who and Dest scans both land here when results go to the UI.
+  -- User-typed /who (or another addon): leave the Blizzard window alone; still log for debug.
+  logWhoListSnapshot("who list update", nil, nil)
   Prospects.ApplyWhoListToBuyers()
+end
+
+--- Players matched by a who query from the system total line, or nil.
+--- "0 players total" / "1 player total" / "0 |4player:players; total"
+function Prospects.ParseWhoTotal(msg)
+  if type(msg) ~= "string" or msg == "" then return nil end
+  local plain = Taxi.Util.StripWowEscapes(msg)
+  plain = plain:match("^%s*(.-)%s*$") or plain
+  local lower = plain:lower()
+  local n = lower:match("^(%d+)%s+|4player:players;%s+total")
+    or lower:match("^(%d+)%s+players?%s+total")
+  if not n then return nil end
+  return tonumber(n)
 end
 
 --- Parse a who result printed to chat (CHAT_MSG_SYSTEM).
@@ -687,20 +882,33 @@ function Prospects.ParseWhoRateLimit(msg)
   return nil
 end
 
---- Remaining who-throttle seconds (includes buffer), or 0.
+--- Remaining who-throttle seconds (place mark + global 1/WHO_MIN_INTERVAL), or 0.
 function Prospects.RateLimitRemaining(place)
-  if not place or not place.name then return 0 end
+  local globalRem = Prospects.GlobalWhoCooldownRemaining()
+  if not place or not place.name then return globalRem end
   local cached = Prospects.cache[place.name]
-  if not cached then return 0 end
+  if not cached then return globalRem end
   clearExpiredRateLimit(cached)
-  if not cached.rateLimited or not cached.rateLimitedUntil then return 0 end
-  return math.max(0, cached.rateLimitedUntil - now())
+  local placeRem = 0
+  if cached.rateLimited and cached.rateLimitedUntil then
+    placeRem = math.max(0, cached.rateLimitedUntil - now())
+  end
+  if globalRem > placeRem then return globalRem end
+  return placeRem
 end
 
 function Prospects.MarkRateLimited(placeName, waitSeconds)
   placeName = placeName or (Prospects.pending and Prospects.pending.placeName)
   waitSeconds = tonumber(waitSeconds) or WHO_RATE_DEFAULT
   local untilAt = now() + waitSeconds + WHO_RATE_BUFFER
+  local filter = Prospects.pending and Prospects.pending.lastFilter
+  logWho({
+    kind = "rateLimited",
+    place = placeName,
+    filter = filter,
+    wait = waitSeconds,
+    note = string.format("server throttle %.1fs (+%.1fs buffer)", waitSeconds, WHO_RATE_BUFFER),
+  })
   local entries = {}
   if Prospects.pending and Prospects.pending.collected then
     entries = Prospects.pending.collected
@@ -715,6 +923,8 @@ function Prospects.MarkRateLimited(placeName, waitSeconds)
     setWhoToUi(false)
     hideWhoPanels()
   end
+  -- Keep global spacing in sync with the server wait.
+  Prospects.lastWhoSendAt = now() + waitSeconds + WHO_RATE_BUFFER - whoMinInterval()
   if placeName then
     Prospects.cache[placeName] = {
       entries = entries,
@@ -731,6 +941,13 @@ function Prospects.OnSystemMessage(msg)
   local secs = Prospects.ParseWhoRateLimit(msg)
   if secs then
     Prospects.MarkRateLimited(nil, secs)
+    return
+  end
+  local total = Prospects.ParseWhoTotal(msg)
+  if total ~= nil then
+    if total == 0 and Prospects.manualWhoName then
+      finishManualWhoOffline()
+    end
     return
   end
   local sighting = Prospects.ParseWhoChatLine(msg)
@@ -809,3 +1026,5 @@ function Prospects.StartForPlace(place)
   end
   Prospects.Request(place, true)
 end
+
+ensureWhoSendHook()

@@ -559,13 +559,21 @@ function Destinations.EntryMatches(entry, place)
   end
   -- Fast path: resolve dest / from / zone against the place (no raw haystack).
   -- Key loop (not array ipairs): nil dest must not skip from/zone (clicker soft-summons).
+  -- SameZone / DestinationZones so capital districts still match the city Dest.
+  local function fieldMatches(field)
+    if Destinations.SamePlace(field, want) then return true end
+    if Destinations.SameZone(field, want) then return true end
+    local mapped = Taxi.DestinationZones and Taxi.DestinationZones[field]
+    if mapped and Destinations.SamePlace(mapped, want) then return true end
+    return false
+  end
   for _, key in ipairs({ "dest", "from", "zone" }) do
     local field = entry[key]
     if type(field) == "string" and field ~= "" then
-      if Destinations.SamePlace(field, want) then return true end
+      if fieldMatches(field) then return true end
       if field:find("/", 1, true) then
         for token in field:gmatch("[^/%s]+") do
-          if Destinations.SamePlace(token, want) then return true end
+          if fieldMatches(token) then return true end
         end
       end
     end

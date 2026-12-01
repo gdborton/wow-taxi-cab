@@ -75,6 +75,7 @@ do
   eq("zaza mage", entry and entry.role, Taxi.ROLES.MAGE)
   eq("zaza price 60s", entry and entry.price, 6000)
   eq("zaza from nil", entry and entry.from, nil)
+  eq("zaza Location nil", Taxi.Util.EntryLocation(entry), nil)
   eq(
     "zaza horde three",
     portalsKey(entry),
@@ -135,7 +136,7 @@ do
   eq("buyer dest ogr", entry and entry.dest, "ogr")
   eq("buyer assumed 50s", entry and entry.price, 5000)
   eq("buyer assumed flag", entry and entry.assumedPrice, true)
-  eq("buyer from unknown", entry and entry.from, nil)
+  eq("buyer soft from", entry and entry.from, "Undercity")
   eq("buyer raw kept", entry and entry.raw, LINE)
   eq("buyers tab has don", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Don Presto") ~= nil, true)
 
@@ -154,8 +155,8 @@ do
   eq("demand org to count", orgDemand and orgDemand.toCount, 1)
   eq("demand org to total 50s", orgDemand and orgDemand.toTotal, 5000)
   eq("demand org from empty", orgDemand and (orgDemand.fromCount or 0), 0)
-  -- No From when the shout doesn't say where they are.
-  eq("demand no undercity from", ucDemand == nil or (ucDemand.fromCount or 0) == 0, true)
+  -- Soft From = listener city when the shout omits From.
+  eq("demand undercity from soft", ucDemand and ucDemand.fromCount, 1)
 end
 
 -- Summon seller with dest before "summon": WTS TB summon 70s
@@ -168,11 +169,41 @@ do
   eq("summon class fallback warlock", entry and entry.class, "WARLOCK")
   eq("summon price 70s", entry and entry.price, 7000)
   eq("summon dest tb", entry and entry.dest, "tb")
+  -- Trade: dest is summoning-to; Location unknown until /who (no soft Trade From).
+  eq("summon from nil", entry and entry.from, nil)
+  eq("summon Location nil", Taxi.Util.EntryLocation(entry), nil)
   eq("summon raw kept", entry and entry.raw, LINE)
   eq("summons tab has lock", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Lock Example") ~= nil, true)
 
   local tb = Taxi.Destinations.FindByName("Thunder Bluff")
   eq("tb matches thunder bluff", tb and Taxi.Destinations.EntryMatches(entry, tb), true)
+end
+
+-- "WTS UC Summon 20s" — summoning to UC; Trade soft From must not fake Location.
+do
+  local LINE = "WTS UC Summon 20s"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Evaid Wolfheart", "Trade (Services) - English 52")
+  eq("evaid creates", entry ~= nil, true)
+  eq("evaid warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
+  eq("evaid dest uc", entry and entry.dest, "uc")
+  eq("evaid Summoning to UC", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("evaid from nil", entry and entry.from, nil)
+  eq("evaid Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("evaid price 20s", entry and entry.price, 2000)
+  eq("evaid raw", entry and entry.raw, LINE)
+end
+
+-- "uc Summons 70s PST …" — no WTS; place before Summons still a seller.
+do
+  local LINE = 'uc Summons 70s PST "[inv]" and get a free succubus'
+  local entry = Taxi.ChatWatch.Parse(LINE, "Infernus Seller", "Trade - City")
+  eq("infernus creates", entry ~= nil, true)
+  eq("infernus warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
+  eq("infernus dest uc", entry and entry.dest, "uc")
+  eq("infernus To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("infernus price 70s", entry and entry.price, 7000)
+  eq("infernus from nil", entry and entry.from, nil)
+  eq("infernus raw", entry and entry.raw, LINE)
 end
 
 -- Guild hiring / summoner-network recruit is not a summons seller
@@ -229,13 +260,36 @@ do
   eq("yell port Location not Org", Taxi.Util.EntryLocation(entry) ~= "Orgrimmar", true)
 end
 
--- Same portal ad in Trade without From stays Location-less (trade ≠ same zone)
+-- Trade without From → no soft Location (Trade is cross-city).
 do
   local LINE = "WTS PORT TO ORG 50S"
   local entry = Taxi.ChatWatch.Parse(LINE, "Trade Porter", "Trade - City")
   eq("trade port creates", entry ~= nil, true)
   eq("trade port from nil", entry and entry.from, nil)
   eq("trade port Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("trade port dest Org", entry and entry.dest, "Orgrimmar")
+  eq("trade port heardIn", entry and entry.zone, "Undercity")
+end
+
+-- "WTS PORT TO ORG" heard in Org must not fake Location = Org (speaker may be in UC).
+do
+  local LINE = "WTS PORT TO ORG"
+  local prevReal, prevZone = GetRealZoneText, GetZoneText
+  GetRealZoneText = function() return "Orgrimmar" end
+  GetZoneText = function() return "Orgrimmar" end
+  local entry = Taxi.ChatWatch.Parse(LINE, "Evil Mothz", "Trade - English 52")
+  GetRealZoneText, GetZoneText = prevReal, prevZone
+  eq("mothz creates", entry ~= nil, true)
+  eq("mothz mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("mothz dest Org", entry and entry.dest, "Orgrimmar")
+  eq("mothz portals Org", portalsKey(entry), "Orgrimmar")
+  eq("mothz from nil", entry and entry.from, nil)
+  eq("mothz Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("mothz Location not Org", Taxi.Util.EntryLocation(entry) ~= "Orgrimmar", true)
+  eq("mothz heardIn Org", entry and entry.zone, "Orgrimmar")
+  eq("mothz assumed", entry and entry.assumedPrice, true)
+  eq("mothz price 50s", entry and entry.price, 5000)
+  eq("mothz raw", entry and entry.raw, LINE)
 end
 
 -- Buyer with dest before port: wtb tb port
@@ -328,6 +382,22 @@ do
   eq("who rate remaining ~2.5", rem >= 2.4 and rem <= 2.6, true)
 end
 
+-- Client spacing: 1 SendWho per WHO_MIN_INTERVAL (7.5s).
+do
+  Taxi.Prospects.lastWhoSendAt = 0
+  eq("who global cool idle", Taxi.Prospects.GlobalWhoCooldownRemaining(), 0)
+  eq("who status ready", Taxi.Prospects.WhoReadyStatusText(), "/who ready")
+  local t0 = Taxi.Util.Now()
+  Taxi.Prospects.lastWhoSendAt = t0
+  local rem = Taxi.Prospects.GlobalWhoCooldownRemaining()
+  eq("who global cool ~7.5s", rem >= 7.4 and rem <= 7.6, true)
+  local placeRem = Taxi.Prospects.RateLimitRemaining({ name = "Nowhere" })
+  eq("who rate uses global cool", placeRem >= 7.4 and placeRem <= 7.6, true)
+  local status = Taxi.Prospects.WhoReadyStatusText()
+  eq("who status countdown", status:find("^/who ready in 7%.[45]s$") ~= nil, true)
+  Taxi.Prospects.lastWhoSendAt = 0
+end
+
 -- "LF Port to ORG in UC" — To Orgrimmar, From Undercity (not "org in uc")
 do
   local LINE = "LF Port to ORG in UC"
@@ -402,14 +472,14 @@ do
   eq("tuffnutt To Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.dest), "Orgrimmar")
 end
 
--- "WTB UC PORT" → To Undercity, From unknown (not our zone)
+-- "WTB UC PORT" → To Undercity; soft From = listener city.
 do
   local LINE = "WTB  UC  PORT"
   local entry = Taxi.ChatWatch.Parse(LINE, "Yuraq Uchpa", "Trade - City")
   eq("wtb-uc creates", entry ~= nil, true)
   eq("wtb-uc buyer", entry and entry.role, Taxi.ROLES.BUYER)
   eq("wtb-uc dest uc", entry and entry.dest, "uc")
-  eq("wtb-uc from nil", entry and entry.from, nil)
+  eq("wtb-uc soft from", entry and entry.from, "Undercity")
   eq("wtb-uc To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
   eq("wtb-uc raw", entry and entry.raw, LINE)
 end
@@ -496,30 +566,121 @@ do
   eq("port-from-uc raw", entry and entry.raw, LINE)
 end
 
--- "WTB Summon to Moonglade" — To Moonglade; From/Location unknown (not dest)
+-- "WTB Summon to Moonglade" — To Moonglade; soft From = listener (not dest).
 do
   local LINE = "WTB Summon to Moonglade"
   local entry = Taxi.ChatWatch.Parse(LINE, "Triti Manascar", "Trade - City")
   eq("wtb-moonglade creates", entry ~= nil, true)
   eq("wtb-moonglade buyer", entry and entry.role, Taxi.ROLES.BUYER)
   eq("wtb-moonglade dest", entry and entry.dest, "moonglade")
-  eq("wtb-moonglade from nil", entry and entry.from, nil)
+  eq("wtb-moonglade soft from", entry and entry.from, "Undercity")
   eq("wtb-moonglade To Moonglade", Taxi.Destinations.FormatLabel(entry and entry.dest), "Moonglade")
-  eq("wtb-moonglade Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("wtb-moonglade Location UC", Taxi.Util.EntryLocation(entry), "Undercity")
   eq("wtb-moonglade not seller", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Triti Manascar") == nil, true)
   eq("wtb-moonglade raw", entry and entry.raw, LINE)
 end
 
--- "WTS Under City SUMMONS 70s, now ---> whisper …" — Undercity, not RFD via "now"
+-- "WTS Summons TB 50s," → warlock seller To TB (place after summons).
+do
+  local LINE = "WTS Summons TB 50s,"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Gay Kyle", "Trade - City")
+  eq("gaykyle creates", entry ~= nil, true)
+  eq("gaykyle warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
+  eq("gaykyle not buyer", entry and entry.role ~= Taxi.ROLES.BUYER, true)
+  eq("gaykyle dest tb", entry and entry.dest, "tb")
+  eq("gaykyle To TB", Taxi.Destinations.FormatLabel(entry and entry.dest), "Thunder Bluff")
+  eq("gaykyle from nil", entry and entry.from, nil)
+  eq("gaykyle Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("gaykyle price 50s", entry and entry.price, 5000)
+  eq("gaykyle not tips", entry and entry.tips, nil)
+  eq("gaykyle on summons", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Gay Kyle") ~= nil, true)
+  eq("gaykyle raw", entry and entry.raw, LINE)
+end
+
+-- "FREE MAGE PORTS … TIPS APPRECIATED" → mage seller on tips.
+do
+  local LINE = "FREE MAGE PORTS AND 55 WATER - TIPS APPRECIATED"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Nice Iceblock", "Trade - City")
+  eq("iceblock creates", entry ~= nil, true)
+  eq("iceblock mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("iceblock not buyer", entry and entry.role ~= Taxi.ROLES.BUYER, true)
+  eq("iceblock tips", entry and entry.tips, true)
+  eq("iceblock price 0", entry and entry.price, 0)
+  eq("iceblock not assumed", entry and entry.assumedPrice, nil)
+  eq("iceblock on portals", Taxi.Registry.Get(Taxi.ROLES.MAGE, "Nice Iceblock") ~= nil, true)
+  eq("iceblock raw", entry and entry.raw, LINE)
+end
+
+-- "LTB port to thunderbluff" → buyer (Looking To Buy; not seller via "port to").
+do
+  local LINE = "LTB port to thunderbluff"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Wind Crit", "Trade - English 52")
+  eq("ltb creates", entry ~= nil, true)
+  eq("ltb buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("ltb not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("ltb dest thunderbluff", entry and entry.dest, "thunderbluff")
+  eq("ltb To TB", Taxi.Destinations.FormatLabel(entry and entry.dest), "Thunder Bluff")
+  eq("ltb soft from", entry and entry.from, "Undercity")
+  eq("ltb on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Wind Crit") ~= nil, true)
+  eq("ltb not on portals", Taxi.Registry.Get(Taxi.ROLES.MAGE, "Wind Crit"), nil)
+  eq("ltb raw", entry and entry.raw, LINE)
+end
+
+-- "looking for portal to undercity" on General - Orgrimmar → From Orgrimmar.
+do
+  local LINE = "looking for portal to undercity"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Game Works", "General - Orgrimmar")
+  eq("gameworks creates", entry ~= nil, true)
+  eq("gameworks buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("gameworks dest undercity", entry and entry.dest, "undercity")
+  eq("gameworks To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("gameworks from Org", entry and entry.from, "Orgrimmar")
+  eq("gameworks Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("gameworks channel", entry and entry.channel, "General - Orgrimmar")
+  eq("gameworks on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Game Works") ~= nil, true)
+  eq("gameworks raw", entry and entry.raw, LINE)
+end
+
+-- Message From overrides soft listener From on Trade.
+do
+  local LINE = "WTB PORT TO TB FROM ORG"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Override From", "Trade - City")
+  eq("override creates", entry ~= nil, true)
+  eq("override buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("override from org not listener", entry and entry.from, "org")
+  eq("override Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("override heardIn still listener", entry and entry.zone, "Undercity")
+  eq("override To TB", Taxi.Destinations.FormatLabel(entry and entry.dest), "Thunder Bluff")
+  eq("override raw", entry and entry.raw, LINE)
+end
+
+-- "Buying summon to Moonglade" → buyer (not warlock via "summon to").
+do
+  local LINE = "Buying summon to Moonglade"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Filly Newports", "LookingForGroup 52")
+  eq("filly creates", entry ~= nil, true)
+  eq("filly buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("filly not warlock", entry and entry.role ~= Taxi.ROLES.WARLOCK, true)
+  eq("filly dest moonglade", entry and entry.dest, "moonglade")
+  eq("filly from nil", entry and entry.from, nil)
+  eq("filly To Moonglade", Taxi.Destinations.FormatLabel(entry and entry.dest), "Moonglade")
+  eq("filly Location nil", Taxi.Util.EntryLocation(entry), nil)
+  eq("filly assumed", entry and entry.assumedPrice, true)
+  eq("filly on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Filly Newports") ~= nil, true)
+  eq("filly not on summons", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Filly Newports"), nil)
+  eq("filly raw", entry and entry.raw, LINE)
+end
+
+-- "WTS Under City SUMMONS 70s, now ---> whisper …" — summoning to UC, not RFD via "now"
 do
   local LINE = "WTS Under City SUMMONS 70s, now ---> whisper me the word [inv]"
-  -- Seed a stale wrong dest like a prior bad parse would leave.
+  -- Seed a stale wrong location like a prior bad parse would leave.
   Taxi.Registry.Upsert({
     name = "Dakodi Forever",
     role = Taxi.ROLES.WARLOCK,
     source = Taxi.SOURCES.TRADE,
     dest = "rfd",
-    from = nil,
+    from = "rfd",
     price = 1000,
     lastSeen = Taxi.Util.Now(),
   })
@@ -531,10 +692,10 @@ do
   eq("dakodi creates", entry ~= nil, true)
   eq("dakodi warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
   eq("dakodi dest under city", entry and entry.dest, "under city")
+  -- Trade clears From; summoning-to is dest; Location waits for /who.
   eq("dakodi from cleared", entry and entry.from, nil)
   eq("dakodi price 70s", entry and entry.price, 7000)
-  eq("dakodi Location Undercity", Taxi.Util.EntryLocation(entry), "Undercity")
-  eq("dakodi not RFD", Taxi.Util.EntryLocation(entry) ~= "Razorfen Downs", true)
+  eq("dakodi Location nil until who", Taxi.Util.EntryLocation(entry), nil)
   eq("dakodi FormatLabel under city", Taxi.Destinations.FormatLabel("under city"), "Undercity")
   eq("dakodi now not RFD", Taxi.Destinations.Resolve("now"), nil)
 
@@ -561,10 +722,12 @@ do
     price = 5000,
     from = "Undercity",
     zone = "Undercity",
+    dest = "Undercity",
     ready = false,
     lastSeen = Taxi.Util.Now(),
   })
   eq("addon-lock Location UC", Taxi.Util.EntryLocation(entry), "Undercity")
+  eq("addon-lock Summoning to UC", Taxi.Util.EntrySummonDest(entry), "Undercity")
   eq(
     "addon-lock zone-only Location Org",
     Taxi.Util.EntryLocation({
@@ -575,6 +738,42 @@ do
     }),
     "Orgrimmar"
   )
+  eq(
+    "addon-lock zone-only Summoning to Org",
+    Taxi.Util.EntrySummonDest({
+      role = Taxi.ROLES.WARLOCK,
+      source = Taxi.SOURCES.ADDON,
+      hasAddon = true,
+      zone = "Orgrimmar",
+    }),
+    "Orgrimmar"
+  )
+end
+
+-- Addon warlock: trade spam overrides summoning-to; Location stays addon zone.
+do
+  Taxi.Registry.Upsert({
+    name = "Addon Broker",
+    role = Taxi.ROLES.WARLOCK,
+    source = Taxi.SOURCES.ADDON,
+    hasAddon = true,
+    price = 5000,
+    from = "Undercity",
+    zone = "Undercity",
+    dest = "Undercity",
+    destFromChat = false,
+    ready = true,
+    lastSeen = Taxi.Util.Now(),
+  })
+  local entry = Taxi.ChatWatch.Parse("WTS TB summon 70s", "Addon Broker", "Trade - City")
+  -- Parse returns trade-shaped row but registry keeps addon + applies dest.
+  entry = Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Addon Broker")
+  eq("broker still addon", entry and entry.source, Taxi.SOURCES.ADDON)
+  eq("broker dest tb", entry and entry.dest, "tb")
+  eq("broker destFromChat", entry and entry.destFromChat, true)
+  eq("broker Location UC", Taxi.Util.EntryLocation(entry), "Undercity")
+  eq("broker Summoning to TB", Taxi.Util.EntrySummonDest(entry), "Thunder Bluff")
+  eq("broker price 70s", entry and entry.price, 7000)
 end
 
 -- /who chat line updates buyer From; arriving at dest removes them
@@ -656,6 +855,19 @@ do
   eq("ogr-portal raw", entry and entry.raw, LINE)
 end
 
+-- "WTS 120 waters … 1G portals 50 silv" — portal price after waters gold.
+do
+  local LINE = "WTS 120 waters  LVL 55  1G portals 50 silv"
+  eq("silv abbrev 50s", Taxi.Util.ParseMoney("50 silv"), 5000)
+  local entry = Taxi.ChatWatch.Parse(LINE, "Rasputan Thrleg", "YELL")
+  eq("rasputan creates", entry ~= nil, true)
+  eq("rasputan mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("rasputan price 50s not 1g", entry and entry.price, 5000)
+  eq("rasputan not assumed", entry and entry.assumedPrice, nil)
+  eq("rasputan yell from zone", entry and entry.from, "Undercity")
+  eq("rasputan raw", entry and entry.raw, LINE)
+end
+
 -- "49.9 silver" rounds to 50s (do not read ".9 silver" as 9s).
 do
   local LINE = "selling portals for 49.9 silver i was informed 50s is a scam"
@@ -665,6 +877,22 @@ do
   eq("ash-499 mage", entry and entry.role, Taxi.ROLES.MAGE)
   eq("ash-499 price 50s", entry and entry.price, 5000)
   eq("ash-499 raw", entry and entry.raw, LINE)
+end
+
+-- "1.55g" → 155s (1g55s), not 55g from the fractional tail.
+do
+  eq("1.55g copper", Taxi.Util.ParseMoney("1.55g"), 15500)
+  eq("1.55g chat", Taxi.Util.FormatChatMoney(15500), "1g55s")
+  eq("1.55 gold copper", Taxi.Util.ParseMoney("1.55 gold"), 15500)
+  local LINE = "WTS summon badlands 1.55g"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Julis Taavuss", "LookingForGroup 52")
+  eq("julis creates", entry ~= nil, true)
+  eq("julis warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
+  eq("julis dest badlands", entry and entry.dest, "badlands")
+  eq("julis price 1g55s", entry and entry.price, 15500)
+  eq("julis FormatChatMoney", Taxi.Util.FormatChatMoney(entry and entry.price), "1g55s")
+  eq("julis not 55g", entry and entry.price ~= 550000, true)
+  eq("julis raw", entry and entry.raw, LINE)
 end
 
 -- "wtb kargath sum 1g" — sum abbreviates summon; To = Kargath
@@ -732,6 +960,22 @@ do
   eq("hemorrhoid not on summons", Taxi.Registry.Get(Taxi.ROLES.WARLOCK, "Hemorrhoid Man"), nil)
 end
 
+-- "LF SUM OR PORT TO UC" → buyer (not mage seller via "port to").
+do
+  local LINE = "LF SUM OR PORT TO UC"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Vr Ski", "Trade - English 52")
+  eq("vrski creates", entry ~= nil, true)
+  eq("vrski buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("vrski not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("vrski not lock", entry and entry.role ~= Taxi.ROLES.WARLOCK, true)
+  eq("vrski dest uc", entry and entry.dest, "uc")
+  eq("vrski To UC", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("vrski assumed", entry and entry.assumedPrice, true)
+  eq("vrski raw", entry and entry.raw, LINE)
+  eq("vrski on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Vr Ski") ~= nil, true)
+  eq("vrski not on portals", Taxi.Registry.Get(Taxi.ROLES.MAGE, "Vr Ski"), nil)
+end
+
 -- "WTB PORT UC>TB" → buyer From Undercity / To Thunder Bluff (bare > arrow).
 do
   local LINE = "WTB PORT UC>TB"
@@ -786,6 +1030,178 @@ do
   eq("oby dump has raw", dump:find(LINE, 1, true) ~= nil, true)
   eq("oby dump has channel", dump:find("Trade - City", 1, true) ~= nil, true)
   eq("oby dump has class", dump:find("class:", 1, true) ~= nil, true)
+end
+
+-- "Portals to Orgrimmar, Thunder Bluff" — comma list keeps multi-word TB.
+do
+  local LINE =
+    "Portals open in Undercity! Portals to Orgrimmar, Thunder Bluff. Tips appreciated. Mage food and water too: level 55 water and level 45 food."
+  local entry = Taxi.ChatWatch.Parse(LINE, "Slan Thuzad", "Trade - English 52")
+  eq("slan creates", entry ~= nil, true)
+  eq("slan mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("slan from uc", entry and entry.from, "undercity")
+  eq("slan Location UC", Taxi.Util.EntryLocation(entry), "Undercity")
+  eq("slan portals n", entry and entry.portals and #entry.portals, 2)
+  eq("slan has Org", hasPortal(entry, "Orgrimmar"), true)
+  eq("slan has TB", hasPortal(entry, "Thunder Bluff"), true)
+  eq("slan no UC portal", hasPortal(entry, "Undercity"), false)
+  eq(
+    "slan FormatPortals",
+    Taxi.Destinations.FormatPortals(entry and entry.portals),
+    "Orgrimmar / Thunder Bluff"
+  )
+  eq("slan tips", entry and entry.tips, true)
+  eq("slan price 0", entry and entry.price, 0)
+  eq("slan raw", entry and entry.raw, LINE)
+end
+
+-- "Mage portal service in Orgrimmar: Org, UC, TB…" → Location Org; those portals.
+do
+  local LINE =
+    'Mage portal service in Orgrimmar: Orgrimmar, Undercity, Thunder Bluff. Whisper me "port" and your destination!'
+  local entry = Taxi.ChatWatch.Parse(LINE, "Boom Ouch", "Trade (Services) - English 52")
+  eq("boom creates", entry ~= nil, true)
+  eq("boom mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("boom from Org", entry and entry.from, "orgrimmar")
+  eq("boom Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("boom portals n", entry and entry.portals and #entry.portals, 3)
+  eq("boom has Org", hasPortal(entry, "Orgrimmar"), true)
+  eq("boom has UC", hasPortal(entry, "Undercity"), true)
+  eq("boom has TB", hasPortal(entry, "Thunder Bluff"), true)
+  eq("boom no SW", hasPortal(entry, "Stormwind City"), false)
+  -- Horde trio formats as "All capitals" (full faction set).
+  eq(
+    "boom FormatPortals",
+    Taxi.Destinations.FormatPortals(entry and entry.portals),
+    "All capitals"
+  )
+  eq("boom raw", entry and entry.raw, LINE)
+end
+
+-- "LF PORTAL TO OGRIMAR FROM UC" → buyer (typo dest + From still counts).
+do
+  local LINE = "LF PORTAL TO OGRIMAR FROM UC"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Lioh Man", "Trade - City")
+  eq("lioh creates", entry ~= nil, true)
+  eq("lioh buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("lioh not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("lioh dest org", entry and entry.dest, "ogrimar")
+  eq("lioh from uc", entry and entry.from, "uc")
+  eq("lioh To Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.dest), "Orgrimmar")
+  eq("lioh From Undercity", Taxi.Destinations.FormatLabel(entry and entry.from), "Undercity")
+  eq("lioh Location UC", Taxi.Util.EntryLocation(entry), "Undercity")
+  eq("lioh on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Lioh Man") ~= nil, true)
+  eq("lioh raw", entry and entry.raw, LINE)
+end
+
+-- "LFM mage port from org to UC" → portal buyer From Org / To UC.
+do
+  local LINE = "LFM mage port from org to UC"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Mink Mink", "Trade - City")
+  eq("mink creates", entry ~= nil, true)
+  eq("mink buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("mink not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("mink dest uc", entry and entry.dest, "uc")
+  eq("mink from org", entry and entry.from, "org")
+  eq("mink To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("mink From Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.from), "Orgrimmar")
+  eq("mink Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("mink on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Mink Mink") ~= nil, true)
+  eq("mink raw", entry and entry.raw, LINE)
+end
+
+-- "buying teleport FROM org to UC" → portal buyer From Org / To UC.
+do
+  local LINE = "buying teleport FROM org to UC"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Mueltepor Snuxsnux", "YELL")
+  eq("buy-tp creates", entry ~= nil, true)
+  eq("buy-tp buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("buy-tp not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("buy-tp dest uc", entry and entry.dest, "uc")
+  eq("buy-tp from org", entry and entry.from, "org")
+  eq("buy-tp To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("buy-tp From Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.from), "Orgrimmar")
+  eq("buy-tp Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("buy-tp assumed", entry and entry.assumedPrice, true)
+  eq("buy-tp on buyers", Taxi.Registry.Get(Taxi.ROLES.BUYER, "Mueltepor Snuxsnux") ~= nil, true)
+  eq("buy-tp raw", entry and entry.raw, LINE)
+end
+
+-- "PORTING TO UC FROM ORG FOR TIPS" → mage portal seller (not ignored).
+do
+  local LINE = "PORTING TO UC FROM ORG FOR TIPS"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Rippin Lipz", "Trade - City")
+  eq("porting creates", entry ~= nil, true)
+  eq("porting mage", entry and entry.role, Taxi.ROLES.MAGE)
+  eq("porting not buyer", entry and entry.role ~= Taxi.ROLES.BUYER, true)
+  eq("porting dest UC", entry and entry.dest, "Undercity")
+  eq("porting only UC", portalsKey(entry), "Undercity")
+  eq("porting from Org", entry and entry.from, "org")
+  eq("porting From Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.from), "Orgrimmar")
+  eq("porting Location Org", Taxi.Util.EntryLocation(entry), "Orgrimmar")
+  eq("porting tips", entry and entry.tips, true)
+  eq("porting price 0", entry and entry.price, 0)
+  eq("porting on portals tab", Taxi.Registry.Get(Taxi.ROLES.MAGE, "Rippin Lipz") ~= nil, true)
+  eq("porting raw", entry and entry.raw, LINE)
+end
+
+-- Buyer typos / trailing WTB / ask-around (must not become mage sellers).
+do
+  local LINE = "bying port to UC"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Typo Buyer", "Trade - City")
+  eq("bying creates", entry ~= nil, true)
+  eq("bying buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("bying not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("bying dest uc", entry and entry.dest, "uc")
+  eq("bying To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+end
+
+do
+  local LINE = "port to org wtb"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Trailing Wtb", "Trade - City")
+  eq("port-wtb creates", entry ~= nil, true)
+  eq("port-wtb buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("port-wtb not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("port-wtb dest org", entry and entry.dest, "org")
+  eq("port-wtb To Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.dest), "Orgrimmar")
+end
+
+do
+  local LINE = "any mages in tb have port to UC?"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Ask Around", "Trade - City")
+  eq("any-mages creates", entry ~= nil, true)
+  eq("any-mages buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("any-mages not mage seller", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("any-mages dest uc", entry and entry.dest, "uc")
+  eq("any-mages To Undercity", Taxi.Destinations.FormatLabel(entry and entry.dest), "Undercity")
+  eq("any-mages from tb", entry and entry.from, "tb")
+end
+
+-- "anybody got port to org" — ask, not mage seller (no ? required).
+do
+  local LINE = "anybody got port to org"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Deathwalker Undead", "Trade - English 52")
+  eq("anybody-got creates", entry ~= nil, true)
+  eq("anybody-got buyer", entry and entry.role, Taxi.ROLES.BUYER)
+  eq("anybody-got not mage", entry and entry.role ~= Taxi.ROLES.MAGE, true)
+  eq("anybody-got dest org", entry and entry.dest, "org")
+  eq("anybody-got To Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.dest), "Orgrimmar")
+  eq("anybody-got raw", entry and entry.raw, LINE)
+end
+
+-- "SUMMING to ORG 65S PST" — typo summoning ad (warlock seller).
+do
+  local LINE = "SUMMING to ORG 65S PST"
+  local entry = Taxi.ChatWatch.Parse(LINE, "Mordots Stpdots", "Trade - City")
+  eq("summing creates", entry ~= nil, true)
+  eq("summing warlock", entry and entry.role, Taxi.ROLES.WARLOCK)
+  eq("summing not buyer", entry and entry.role ~= Taxi.ROLES.BUYER, true)
+  eq("summing dest org", entry and entry.dest, "org")
+  eq("summing To Orgrimmar", Taxi.Destinations.FormatLabel(entry and entry.dest), "Orgrimmar")
+  eq("summing price 65s", entry and entry.price, 6500)
+  eq("summing not assumed", entry and entry.assumedPrice, nil)
+  eq("summing from nil trade", entry and entry.from, nil)
+  eq("summing raw", entry and entry.raw, LINE)
 end
 
 if failed > 0 then

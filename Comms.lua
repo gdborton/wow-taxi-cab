@@ -177,6 +177,7 @@ local THROTTLE = {
 
 local function sendChannel(body)
   if not body then return false, "empty" end
+  if Taxi.Debug and Taxi.Debug.Active() then return false, "debug" end
   local api = C_ChatInfo
   if not api or not api.SendAddonMessage then return false, "noapi" end
   if api.InChatMessagingLockdown and Taxi.Util.SafeCall(api.InChatMessagingLockdown) == true then
@@ -205,6 +206,8 @@ local function queueSort()
 end
 
 local function enqueue(item)
+  -- Debug mode: never queue addon-channel traffic.
+  if Taxi.Debug and Taxi.Debug.Active() then return end
   if item.coalesceKey then
     for i = #Comms.queue, 1, -1 do
       if Comms.queue[i].coalesceKey == item.coalesceKey then
@@ -216,7 +219,25 @@ local function enqueue(item)
   queueSort()
 end
 
+local function clearQueue()
+  for i = #Comms.queue, 1, -1 do
+    Comms.queue[i] = nil
+  end
+end
+
+--- Drop pending channel traffic while the debug window is open.
+function Comms.MuteForDebug()
+  clearQueue()
+  for key in pairs(Comms.pendingTimers) do
+    Comms.pendingTimers[key] = nil
+  end
+end
+
 function Comms.DrainQueue()
+  if Taxi.Debug and Taxi.Debug.Active() then
+    if #Comms.queue > 0 then clearQueue() end
+    return
+  end
   regenTokens()
   local t = now()
   local i = 1
@@ -763,6 +784,11 @@ local function applyPut(sender, fields)
   local from = fields[4] ~= "" and fields[4] or nil
   local dest = fields[5] ~= "" and fields[5] or nil
   local zone = fields[6] or ""
+  -- Older peers omit dest for summons; treat standing zone as summoning-to.
+  if (not dest or dest == "")
+      and (role == Taxi.ROLES.WARLOCK or role == Taxi.ROLES.CLICKER) then
+    dest = (zone ~= "" and zone) or from
+  end
   local class = fields[7] or ""
   local hasAddon = fields[8] == "1"
   local hash = fields[9] or ""
@@ -893,6 +919,7 @@ function Comms.Receive(prefix, data, distribution, sender)
 end
 
 function Comms.OnLogout()
+  if Taxi.Debug and Taxi.Debug.Active() then return end
   local me = Taxi.Util.PlayerName()
   if not me then return end
   Comms.EnsurePrefix()

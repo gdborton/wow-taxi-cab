@@ -12,6 +12,9 @@ Taxi.DestinationAliases = {
   ["org"] = "Orgrimmar",
   ["ogr"] = "Orgrimmar",
   ["og"] = "Orgrimmar",
+  ["ogrimar"] = "Orgrimmar", -- common misspelling
+  ["ogrimmar"] = "Orgrimmar",
+  ["orgrimar"] = "Orgrimmar",
   ["uc"] = "Undercity",
   ["under city"] = "Undercity",
   ["undercity"] = "Undercity",
@@ -150,10 +153,28 @@ Taxi.DestinationExtras = {
   { name = "Cenarion Hold", kind = "town" },
   { name = "Marshal's Refuge", kind = "town" },
   { name = "Moonglade", kind = "zone" },
+  -- Zone names that chat uses directly ("WTS summon badlands") when C_Map is thin in tests.
+  { name = "Badlands", kind = "zone" },
 }
 
 -- Town / POI -> zone name used for /who z-"…".
+-- Capital subzones so Dest still matches when ZoneText is a district.
 Taxi.DestinationZones = {
+  ["Valley of Strength"] = "Orgrimmar",
+  ["Valley of Spirits"] = "Orgrimmar",
+  ["Valley of Wisdom"] = "Orgrimmar",
+  ["Valley of Honor"] = "Orgrimmar",
+  ["The Drag"] = "Orgrimmar",
+  ["Cleft of Shadow"] = "Orgrimmar",
+  ["Trade Quarter"] = "Undercity",
+  ["Magic Quarter"] = "Undercity",
+  ["War Quarter"] = "Undercity",
+  ["Rogue's Quarter"] = "Undercity",
+  ["The Apothecarium"] = "Undercity",
+  ["Central"] = "Thunder Bluff",
+  ["Elder Rise"] = "Thunder Bluff",
+  ["Hunter Rise"] = "Thunder Bluff",
+  ["Spirit Rise"] = "Thunder Bluff",
   ["The Crossroads"] = "The Barrens",
   ["Ratchet"] = "The Barrens",
   ["Camp Taurajo"] = "The Barrens",

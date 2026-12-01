@@ -9,6 +9,8 @@ time = os.time
 UnitName = function() return "Local", "Player" end
 UnitFullName = function() return "Local Player" end
 UnitClass = function() return "Mage", "MAGE" end
+UnitLevel = function() return 60 end
+UnitFactionGroup = function() return "Horde", "Horde" end
 GetPlayerInfoByGUID = function(guid)
   if guid == "Player-DRUID" then
     return "Druid", "DRUID", "Night Elf", "NightElf", 2, "Gay Kyle", nil
@@ -36,6 +38,8 @@ RAID_CLASS_COLORS = {
 }
 GetRealZoneText = function() return "Undercity" end
 GetZoneText = function() return "Undercity" end
+GetMinimapZoneText = function() return "Undercity" end
+GetSubZoneText = function() return "Undercity" end
 GetItemCount = function() return 0 end
 GetNumGroupMembers = function() return 0 end
 GetNumPartyMembers = function() return 0 end
@@ -71,7 +75,8 @@ local MAPS = {
   [1413] = { name = "The Barrens", mapType = 3, parent = 1414, children = {} },
   [1411] = { name = "Durotar", mapType = 3, parent = 1414, children = {} },
   [1412] = { name = "Mulgore", mapType = 3, parent = 1414, children = {} },
-  [1454] = { name = "Orgrimmar", mapType = 3, parent = 1414, children = {} },
+  [1454] = { name = "Orgrimmar", mapType = 3, parent = 1414, children = { 1474 } },
+  [1474] = { name = "Valley of Strength", mapType = 5, parent = 1454, children = {} },
   [1456] = { name = "Thunder Bluff", mapType = 3, parent = 1414, children = {} },
   [1447] = { name = "Azshara", mapType = 3, parent = 1414, children = {} },
   [1453] = { name = "Stormwind City", mapType = 3, parent = 1415, children = {} },
@@ -190,8 +195,11 @@ end
 
 loadmod("Constants")
 loadmod("Util")
+loadmod("Debug")
 loadmod("Aliases")
 loadmod("Destinations")
+loadmod("FlightTimes")
+loadmod("FlightPaths")
 loadmod("Registry")
 loadmod("ChatWatch")
 loadmod("Prospects")

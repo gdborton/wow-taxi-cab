@@ -10,8 +10,11 @@
 
 Constants.lua
 Util.lua
+Debug.lua
 Aliases.lua
 Destinations.lua
+FlightTimes.lua
+FlightPaths.lua
 Registry.lua
 ChatWatch.lua
 SelfService.lua
