@@ -3206,10 +3206,56 @@ local function paintDebugWho(f)
   f.whoContent:SetHeight(height)
 end
 
+local function commsLogSummary(row)
+  if not row then return "?" end
+  local tag = row.dir == "out" and (row.muted and "OUT*" or "OUT ") or "IN  "
+  local who = ""
+  if row.dir == "in" and row.sender then
+    who = "  " .. tostring(row.sender)
+  elseif row.kind then
+    who = "  " .. tostring(row.kind)
+  end
+  local body = row.body or ""
+  if #body > 48 then
+    body = body:sub(1, 45) .. "…"
+  end
+  return string.format("%s%s  %s", tag, who, body)
+end
+
+local function paintDebugComms(f)
+  if not f or not f.commsRows then return end
+  local log = Taxi.Debug and Taxi.Debug.CommsLog and Taxi.Debug.CommsLog() or {}
+  local n = #log
+  f.commsEmpty:SetShown(n == 0)
+  for i, rowBtn in ipairs(f.commsRows) do
+    local entry = log[n - i + 1] -- newest first
+    if entry then
+      rowBtn:Show()
+      rowBtn.entry = entry
+      rowBtn.fs:SetText(commsLogSummary(entry))
+      if entry.dir == "out" then
+        if entry.muted then
+          rowBtn.fs:SetTextColor(COL.wait[1], COL.wait[2], COL.wait[3])
+        else
+          rowBtn.fs:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+        end
+      else
+        rowBtn.fs:SetTextColor(COL.ready[1], COL.ready[2], COL.ready[3])
+      end
+    else
+      rowBtn:Hide()
+      rowBtn.entry = nil
+    end
+  end
+  local height = math.max(1, math.min(n, #f.commsRows)) * 20
+  f.commsContent:SetHeight(height)
+end
+
 local function setDebugTab(f, tab)
   f.debugTab = tab
   if f.youPanel then f.youPanel:SetShown(tab == "you") end
   if f.whoPanel then f.whoPanel:SetShown(tab == "who") end
+  if f.commsPanel then f.commsPanel:SetShown(tab == "comms") end
   for id, btn in pairs(f.debugTabs or {}) do
     local on = id == tab
     if on then
@@ -3220,10 +3266,12 @@ local function setDebugTab(f, tab)
       btn.fs:SetTextColor(COL.tabOff[1], COL.tabOff[2], COL.tabOff[3])
     end
   end
-  if tab == "you" then
-    paintDebug(f)
-  else
+  if tab == "who" then
     paintDebugWho(f)
+  elseif tab == "comms" then
+    paintDebugComms(f)
+  else
+    paintDebug(f)
   end
 end
 
@@ -3231,6 +3279,8 @@ function UI.RefreshDebug()
   if debugFrame and debugFrame:IsShown() then
     if debugFrame.debugTab == "who" then
       paintDebugWho(debugFrame)
+    elseif debugFrame.debugTab == "comms" then
+      paintDebugComms(debugFrame)
     else
       paintDebug(debugFrame)
     end
@@ -3240,6 +3290,12 @@ end
 function UI.RefreshDebugWho()
   if debugFrame and debugFrame:IsShown() and debugFrame.debugTab == "who" then
     paintDebugWho(debugFrame)
+  end
+end
+
+function UI.RefreshDebugComms()
+  if debugFrame and debugFrame:IsShown() and debugFrame.debugTab == "comms" then
+    paintDebugComms(debugFrame)
   end
 end
 
@@ -3301,7 +3357,11 @@ function UI.OpenDebug()
     tabBar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -(DEBUG_TITLE_H + 6))
     tabBar:SetHeight(22)
     f.debugTabs = {}
-    for i, info in ipairs({ { id = "you", label = "You" }, { id = "who", label = "Who" } }) do
+    for i, info in ipairs({
+      { id = "you", label = "You" },
+      { id = "who", label = "Who" },
+      { id = "comms", label = "Comms" },
+    }) do
       local btn = CreateFrame("Button", nil, tabBar)
       btn:SetSize(72, 22)
       btn:SetPoint("LEFT", tabBar, "LEFT", (i - 1) * 76, 0)
@@ -3576,6 +3636,86 @@ function UI.OpenDebug()
     whoEmpty:SetTextColor(COL.empty[1], COL.empty[2], COL.empty[3])
     whoEmpty:SetText("no /who activity yet")
     f.whoEmpty = whoEmpty
+
+    -- Comms log tab (raw addon-channel in/out)
+    local comms = CreateFrame("Frame", nil, f)
+    comms:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -panelTop)
+    comms:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 8)
+    comms:Hide()
+    f.commsPanel = comms
+
+    local commsHint = comms:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    commsHint:SetPoint("TOPLEFT", comms, "TOPLEFT", PAD, -6)
+    commsHint:SetPoint("RIGHT", comms, "RIGHT", -100, 0)
+    commsHint:SetJustifyH("LEFT")
+    commsHint:SetTextColor(COL.dim[1], COL.dim[2], COL.dim[3])
+    commsHint:SetText("OUT* = muted while debug open · hover for details · click to copy")
+
+    local clearComms = CreateFrame("Button", nil, comms, "UIPanelButtonTemplate")
+    clearComms:SetSize(90, 20)
+    clearComms:SetPoint("TOPRIGHT", comms, "TOPRIGHT", -PAD, -2)
+    clearComms:SetText("Clear")
+    clearComms:SetScript("OnClick", function()
+      if Taxi.Debug and Taxi.Debug.ClearCommsLog then Taxi.Debug.ClearCommsLog() end
+    end)
+
+    local commsScroll = CreateFrame("ScrollFrame", "TaxiDebugCommsScroll", comms, "UIPanelScrollFrameTemplate")
+    commsScroll:SetPoint("TOPLEFT", comms, "TOPLEFT", PAD, -32)
+    commsScroll:SetPoint("BOTTOMRIGHT", comms, "BOTTOMRIGHT", -32, 8)
+    local commsContent = CreateFrame("Frame", nil, commsScroll)
+    commsContent:SetSize(360, 20)
+    commsScroll:SetScrollChild(commsContent)
+    f.commsContent = commsContent
+    f.commsRows = {}
+    for i = 1, 50 do
+      local row = CreateFrame("Button", nil, commsContent)
+      row:SetSize(360, 20)
+      row:SetPoint("TOPLEFT", commsContent, "TOPLEFT", 0, -(i - 1) * 20)
+      row.fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      row.fs:SetPoint("LEFT", row, "LEFT", 2, 0)
+      row.fs:SetPoint("RIGHT", row, "RIGHT", -2, 0)
+      row.fs:SetJustifyH("LEFT")
+      noWrap(row.fs)
+      row:SetScript("OnEnter", function(self)
+        if not self.entry then return end
+        local e = self.entry
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        local title = e.dir == "out" and (e.muted and "OUT (muted)" or "OUT") or "IN"
+        GameTooltip:AddLine(title, COL.title[1], COL.title[2], COL.title[3])
+        if e.kind then
+          GameTooltip:AddDoubleLine("Kind", e.kind, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
+        end
+        if e.sender then
+          GameTooltip:AddDoubleLine("Sender", e.sender, 1, 1, 1, COL.body[1], COL.body[2], COL.body[3])
+        end
+        if e.dist then
+          GameTooltip:AddDoubleLine("Dist", e.dist, 1, 1, 1, COL.dim[1], COL.dim[2], COL.dim[3])
+        end
+        if e.note then
+          GameTooltip:AddLine(e.note, COL.dim[1], COL.dim[2], COL.dim[3], true)
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(e.body or "", COL.accent[1], COL.accent[2], COL.accent[3], true)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Click to copy raw body", COL.dim[1], COL.dim[2], COL.dim[3])
+        GameTooltip:Show()
+      end)
+      row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      row:SetScript("OnClick", function(self)
+        if self.entry and self.entry.body then
+          showWhoCmdDialog(self.entry.body, "Addon channel message")
+        end
+      end)
+      row:Hide()
+      f.commsRows[i] = row
+    end
+
+    local commsEmpty = comms:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    commsEmpty:SetPoint("CENTER", commsScroll, "CENTER", 0, 0)
+    commsEmpty:SetTextColor(COL.empty[1], COL.empty[2], COL.empty[3])
+    commsEmpty:SetText("no addon channel traffic yet")
+    f.commsEmpty = commsEmpty
 
     f.debugTab = "you"
     tinsert(UISpecialFrames, "TaxiDebugFrame")

@@ -175,9 +175,18 @@ local THROTTLE = {
   [8] = true,
 }
 
+local function logComms(rec)
+  if Taxi.Debug and Taxi.Debug.Active and Taxi.Debug.Active() and Taxi.Debug.LogComms then
+    Taxi.Debug.LogComms(rec)
+  end
+end
+
 local function sendChannel(body)
   if not body then return false, "empty" end
-  if Taxi.Debug and Taxi.Debug.Active() then return false, "debug" end
+  if Taxi.Debug and Taxi.Debug.Active() then
+    logComms({ dir = "out", body = body, muted = true, dist = "CHANNEL", note = "muted" })
+    return false, "debug"
+  end
   local api = C_ChatInfo
   if not api or not api.SendAddonMessage then return false, "noapi" end
   if api.InChatMessagingLockdown and Taxi.Util.SafeCall(api.InChatMessagingLockdown) == true then
@@ -195,6 +204,7 @@ local function sendChannel(body)
     return false, "throttle"
   end
   Comms.tokens = (Comms.tokens or 1) - 1
+  logComms({ dir = "out", body = body, dist = "CHANNEL" })
   return true
 end
 
@@ -206,8 +216,20 @@ local function queueSort()
 end
 
 local function enqueue(item)
-  -- Debug mode: never queue addon-channel traffic.
-  if Taxi.Debug and Taxi.Debug.Active() then return end
+  -- Debug mode: never queue addon-channel traffic (still log raw body).
+  if Taxi.Debug and Taxi.Debug.Active() then
+    if item and item.body then
+      logComms({
+        dir = "out",
+        body = item.body,
+        muted = true,
+        kind = item.kind,
+        dist = "CHANNEL",
+        note = "muted",
+      })
+    end
+    return
+  end
   if item.coalesceKey then
     for i = #Comms.queue, 1, -1 do
       if Comms.queue[i].coalesceKey == item.coalesceKey then
@@ -870,6 +892,14 @@ function Comms.Receive(prefix, data, distribution, sender)
     return
   end
   local name = Taxi.Util.NormalizeName(sender)
+  if type(data) == "string" then
+    logComms({
+      dir = "in",
+      body = data,
+      sender = name or sender,
+      dist = distribution,
+    })
+  end
   if not name then return end
   local me = Taxi.Util.PlayerName()
   if me and name:lower() == me:lower() then return end

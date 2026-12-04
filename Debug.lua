@@ -20,8 +20,11 @@ local Debug = {
   whoSuccessMinGap = nil,
   whoSuccessLastGap = nil,
   whoSuccessGapCount = 0,
+  commsLog = {}, -- raw addon-channel in/out (debug Comms tab)
+  commsLogSeq = 0,
 }
 local WHO_LOG_MAX = 80
+local COMMS_LOG_MAX = 100
 -- Ignore sub-frame duplicate result logs when measuring gaps.
 local WHO_SUCCESS_GAP_MIN = 0.05
 Taxi.Debug = Debug
@@ -123,6 +126,8 @@ function Debug.Exit()
   Debug.whoLog = {}
   Debug.whoLogSeq = 0
   clearWhoSuccessStats()
+  Debug.commsLog = {}
+  Debug.commsLogSeq = 0
   if Taxi.Self and Taxi.Self.PublishLocal then
     Taxi.Self.PublishLocal()
   end
@@ -221,6 +226,54 @@ function Debug.ClearWhoLog()
   clearWhoSuccessStats()
   if Taxi.UI and Taxi.UI.RefreshDebugWho then
     Taxi.UI.RefreshDebugWho()
+  end
+end
+
+--- Log a raw addon-channel payload while the debug window is open.
+--- rec: { dir="in"|"out", body, sender?, dist?, muted?, kind?, note? }
+function Debug.LogComms(rec)
+  if not Debug.active or type(rec) ~= "table" then return end
+  local body = rec.body
+  if type(body) ~= "string" then return end
+  Debug.commsLogSeq = (Debug.commsLogSeq or 0) + 1
+  local dir = rec.dir == "out" and "out" or "in"
+  local kind = rec.kind
+  if not kind then
+    -- Wire format: PROTO~KIND~...
+    kind = body:match("^%d+~([^~]+)")
+  end
+  local row = {
+    id = Debug.commsLogSeq,
+    at = Taxi.Util.Now and Taxi.Util.Now() or 0,
+    wall = Taxi.Util.WallClock and Taxi.Util.WallClock() or nil,
+    dir = dir,
+    body = body,
+    sender = rec.sender,
+    dist = rec.dist,
+    muted = rec.muted and true or false,
+    kind = kind,
+    note = rec.note,
+  }
+  local log = Debug.commsLog
+  log[#log + 1] = row
+  while #log > COMMS_LOG_MAX do
+    table.remove(log, 1)
+  end
+  if Taxi.UI and Taxi.UI.RefreshDebugComms then
+    Taxi.UI.RefreshDebugComms()
+  end
+  return row
+end
+
+function Debug.CommsLog()
+  return Debug.commsLog
+end
+
+function Debug.ClearCommsLog()
+  Debug.commsLog = {}
+  Debug.commsLogSeq = 0
+  if Taxi.UI and Taxi.UI.RefreshDebugComms then
+    Taxi.UI.RefreshDebugComms()
   end
 end
 

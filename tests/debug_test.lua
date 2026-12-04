@@ -261,6 +261,60 @@ do
   Taxi.Debug.Exit()
 end
 
+-- Comms tab: raw addon-channel in/out while debug is open.
+do
+  Taxi.Debug.Enter()
+  eq("comms log starts empty", #(Taxi.Debug.CommsLog() or {}), 0)
+  local out = Taxi.Debug.LogComms({
+    dir = "out",
+    body = "2~HELLO~Me~WARLOCK~Orgrimmar~0.1.0",
+    muted = true,
+    note = "muted",
+  })
+  eq("comms out logged", out and out.dir, "out")
+  eq("comms out muted", out.muted, true)
+  eq("comms out kind", out.kind, "HELLO")
+  local inn = Taxi.Debug.LogComms({
+    dir = "in",
+    body = "2~PUT~warlock~Peer~50~~Orgrimmar~",
+    sender = "Peer",
+    dist = "CHANNEL",
+  })
+  eq("comms in logged", inn and inn.dir, "in")
+  eq("comms in sender", inn.sender, "Peer")
+  eq("comms in kind", inn.kind, "PUT")
+  eq("comms log size", #Taxi.Debug.CommsLog(), 2)
+  -- Mute path via enqueue while debug active.
+  Taxi.Comms.EnqueuePut({
+    name = "Fixture",
+    role = Taxi.ROLES.WARLOCK,
+    price = 30,
+    from = "Orgrimmar",
+    dest = "Undercity",
+    zone = "Orgrimmar",
+    class = "WARLOCK",
+    hasAddon = true,
+    ready = true,
+    party = 3,
+    shards = 1,
+  }, 3, 0)
+  local log = Taxi.Debug.CommsLog()
+  local last = log[#log]
+  eq("enqueue muted out", last and last.dir, "out")
+  eq("enqueue muted flag", last and last.muted, true)
+  eq("enqueue body present", last and type(last.body) == "string" and last.body:find("PUT", 1, true) ~= nil, true)
+  Taxi.Comms.Receive(Taxi.PREFIX, "2~HELLO~Other~MAGE~Stormwind~0.1.0", "CHANNEL", "Other")
+  last = Taxi.Debug.CommsLog()[#Taxi.Debug.CommsLog()]
+  eq("receive in logged", last and last.dir, "in")
+  eq("receive body raw", last and last.body, "2~HELLO~Other~MAGE~Stormwind~0.1.0")
+  Taxi.Debug.ClearCommsLog()
+  eq("comms clear", #Taxi.Debug.CommsLog(), 0)
+  Taxi.Debug.Exit()
+  eq("comms cleared on exit", #Taxi.Debug.CommsLog(), 0)
+  Taxi.Debug.LogComms({ dir = "in", body = "2~GO~X" })
+  eq("comms ignore when inactive", #Taxi.Debug.CommsLog(), 0)
+end
+
 Taxi.Debug.SetFaction("Alliance")
 Taxi.Debug.Exit()
 eq("debug inactive after exit", Taxi.Debug.Active(), false)

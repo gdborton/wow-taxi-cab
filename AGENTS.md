@@ -34,7 +34,7 @@ Find modes take priority over Broker. Shared `FIND_CLICKERS_COOLDOWN` (15s).
 
 ## /who spacing
 
-Assume **1 SendWho per `WHO_MIN_INTERVAL` (7.5s)**. `Prospects.GlobalWhoCooldownRemaining` gates multi-step Dest scans; server throttle messages still bump the wait (+0.5s buffer). Dest who results time out after `WHO_RESULT_TIMEOUT` (0.5s). Main window bottom-left shows `/who ready` or `/who ready in 1.5s`. While `/taxi debug` is open, the **Who** tab logs sends, results, deferrals, and rate-limits (hover for details; click to copy `/who …`).
+Assume **1 SendWho per `WHO_MIN_INTERVAL` (7.5s)**. `Prospects.GlobalWhoCooldownRemaining` gates multi-step Dest scans; server throttle messages still bump the wait (+0.5s buffer). Dest who results time out after `WHO_RESULT_TIMEOUT` (0.5s). Main window bottom-left shows `/who ready` or `/who ready in 1.5s`. While `/taxi debug` is open, the **Who** tab logs sends, results, deferrals, and rate-limits (hover for details; click to copy `/who …`). The **Comms** tab logs raw addon-channel payloads: inbound live, outbound as `OUT*` (muted while debug is open).
 
 ## Registry size + parse fixes
 
